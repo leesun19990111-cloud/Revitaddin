@@ -66,6 +66,18 @@ public sealed class RulePlan
     public List<TypeCodeFinding> TypeCodeFindings { get; } = [];
     public List<GuardhouseRoomFinding> GuardhouseRoomFindings { get; } = [];
     public List<RoomEstimate> RoomEstimates { get; } = [];
+    public Dictionary<KacRuleProfile, List<KacBlankItem>> KacBlankReports { get; } = [];
+    internal void RecordKacBlanks(KacRuleProfile profile, ParameterRow owner, List<ParameterRow> candidates,
+        string field, string? expected, string reason, bool planned = false)
+    {
+        if (!KacBlankReports.TryGetValue(profile, out var items)) return;
+        if (candidates.Count == 0)
+            items.Add(KacBlankItem.From(owner, field, expected, "매개변수 없음", reason, "", false));
+        else
+            foreach (var row in candidates.Where(KacBlankItem.IsBlank))
+                items.Add(KacBlankItem.From(row, field, expected, candidates.Count > 1 ? $"동명 {candidates.Count}개 중 공란" : "공란",
+                    reason, row.Key, planned));
+    }
     public int MatchedOwners { get; set; }
 }
 

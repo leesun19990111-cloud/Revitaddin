@@ -103,7 +103,7 @@ public static class TypePropertyReviewWorkbook
         RoomReviewWorkbook.Row(writer, number, values, problems, header: totalRow, numericColumn: 1, numericColumnCount: values.Length - 1);
     }
 
-    private static void StartSheet(StreamWriter writer, int[] widths, bool freezeModelColumn = false)
+    internal static void StartSheet(StreamWriter writer, int[] widths, bool freezeModelColumn = false)
     {
         writer.Write("<?xml version=\"1.0\" encoding=\"utf-8\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetViews><sheetView workbookViewId=\"0\">");
         writer.Write(freezeModelColumn

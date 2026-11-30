@@ -18,6 +18,7 @@ public sealed class KacRuleProfile
     // 빈 값은 기존 유지 정책. ND는 기존 KAC 대상의 재료 미확인에만 적용한다.
     public string UnresolvedMaterialValue { get; set; } = "";
     // 기존 '층' 텍스트만 정리한다. 레벨 참조나 빈 값을 추정해 채우지 않는다.
+    public bool ReportUnfilled { get; set; }
     public bool NormalizeFloorName { get; set; }
     public List<string> SelectedFields { get; set; } = [];
     public List<SpaceBuilding> Buildings { get; set; } = [];
@@ -115,6 +116,13 @@ public static class KacRulePlanner
             throw new InvalidOperationException(edit.Type + ": 조회 후 외측 재료 또는 층 구성이 달라졌습니다. 다시 조회하고 룰셋을 불러오세요.");
     }
 
+    private static List<ParameterRow> Candidates(List<ParameterRow> rows, string field, bool instance)
+    {
+        if (field != Fields[0]) return rows.Where(r => r.Name == field).ToList();
+        var builtin = rows.Where(r => r.ParameterKey == (instance ? IfcInstanceKey : IfcTypeKey)).ToList();
+        return builtin.Count > 0 ? builtin : rows.Where(r => r.Name == field && !r.ParameterKey.StartsWith("builtin:", StringComparison.Ordinal)).ToList();
+    }
+
     private static void PlanBuildingNumbers(KacRuleProfile profile, List<ParameterRow> all,
         Dictionary<string, ValueEdit> pending, RulePlan plan)
     {
@@ -125,21 +133,27 @@ public static class KacRulePlanner
             var path = info.FirstOrDefault(r => !string.IsNullOrWhiteSpace(r.ProjectCentralPath))?.ProjectCentralPath ?? modelPath;
             var coded = BuildingFileMatch.Parse(path);
             var label = Path.GetFileNameWithoutExtension(path) + " / 건축물번호";
+            var candidates = info.Where(r => r.Name == "건축물번호").ToList();
+            var owner = info.FirstOrDefault() ?? new ParameterRow { ModelPath = modelPath, ModelTitle = Path.GetFileNameWithoutExtension(path), Scope = "프로젝트 정보" };
+            void Report(string reason, string? expected = null, bool planned = false) =>
+                plan.RecordKacBlanks(profile, owner, candidates, "건축물번호", expected, reason, planned);
             if (coded == null)
             {
+                Report("중앙파일명에서 관리코드·소유구분을 확인할 수 없습니다.");
                 plan.Notes.Add(label + ": 확인 필요 — 중앙파일명에서 관리코드·소유구분을 확인할 수 없습니다.");
                 continue;
             }
             var decision = coded.Resolve(profile.Buildings, profile.MissingBuildingNumberValue);
-            var candidates = info.Where(r => r.Name == "건축물번호").ToList();
             if (decision.Value == null || candidates.Count != 1)
             {
+                Report(decision.Reason, decision.Value);
                 plan.Notes.Add($"{label}: 확인 필요 — {decision.Reason} · 건축물번호 매개변수 {candidates.Count}개");
                 continue;
             }
             var row = candidates[0];
             if (!row.Editable || row.Storage != "String" || row.Editor != "텍스트" || row.DataType != "autodesk.spec:spec.string-2.0.0")
             {
+                Report(row.Editable ? "텍스트 자료형이 아님 · " + row.DataType : row.BlockReason, decision.Value);
                 plan.Notes.Add($"{label}: 확인 필요 — {row.Status} / {row.DataType}");
                 continue;
             }
@@ -147,6 +161,7 @@ public static class KacRulePlanner
                 throw new InvalidOperationException(label + ": 기존 변경 예정과 기준값이 다릅니다. 다시 검토하세요.");
             foreach (var edit in EditPlanner.Stage([row], decision.Value))
             {
+                Report(decision.Reason, decision.Value, planned: true);
                 edit.CheckedBuildingNumber = true;
                 edit.Reason = label + " / " + decision.Reason;
                 plan.Edits.Add(edit);
@@ -159,6 +174,7 @@ public static class KacRulePlanner
     {
         var profile = file.Kac!;
         var plan = new RulePlan();
+        if (profile.ReportUnfilled) plan.KacBlankReports.Add(profile, []);
         var classifications = profile.Classification.ToDictionary(x => x.Code);
         var ifcs = profile.Ifc.OrderByDescending(x => x.Prefix.Length).ToList();
         var pendingByKey = pending.ToDictionary(e => e.Original.Key);
@@ -184,7 +200,22 @@ public static class KacRulePlanner
             var rows = owner.ToList(); var first = rows[0];
             var instance = first.Scope == "인스턴스";
             var code = TypeCode(first.TypeName);
-            if (code.Length == 0) { outside++; continue; }
+            void RecordPresentBlanks(string reason)
+            {
+                if (!profile.ReportUnfilled) return;
+                foreach (var field in fields.Where(n => !instance || profile.InstanceFields.Contains(n)))
+                {
+                    var candidates = Candidates(rows, field, instance);
+                    if (candidates.Count > 0) plan.RecordKacBlanks(profile, first, candidates, field, null, reason);
+                }
+            }
+            if (code.Length == 0)
+            {
+                outside++;
+                if (first.TypeName.StartsWith("KAC-A-", StringComparison.Ordinal) || first.TypeName.StartsWith("KAC-S-", StringComparison.Ordinal))
+                    RecordPresentBlanks("유형명에서 영문 2자와 숫자 4자리의 KAC 유형 코드를 확인할 수 없습니다.");
+                continue;
+            }
             var source = first;
             var sourceRows = rows;
             var label = $"{first.ModelTitle} / {first.TypeName} / {first.Scope} {first.ElementId}";
@@ -195,6 +226,7 @@ public static class KacRulePlanner
                     linkedRows[0].TypeName != first.TypeName || linkedRows[0].Family != first.Family || linkedRows[0].CategoryKey != first.CategoryKey)
                 {
                     notes.Add($"{label}: 실제 소속 유형 식별 정보 없음/불일치 — 모델 다시 조회 필요. 이름만으로 연결하지 않습니다");
+                    RecordPresentBlanks("실제 소속 유형 식별자가 없거나 조회한 유형과 다릅니다. 모델을 다시 조회하세요.");
                     foreach (var name in fields.Where(profile.InstanceFields.Contains)) skipped[name]++;
                     continue;
                 }
@@ -206,31 +238,31 @@ public static class KacRulePlanner
             void Assign(string name, string? value, string basis, MaterialEvidence? material = null)
             {
                 if (!changed.ContainsKey(name) || instance && !profile.InstanceFields.Contains(name)) return;
-                void Skip(string why) { skipped[name]++; notes.Add($"{label} / {name}: 확인 필요 — {why}. 기존값 유지"); }
                 // 한 범위에만 있는 필드를 반대 범위의 누락으로 중복 보고하지 않는다.
                 // 양쪽 모두 없거나 실제 필드가 모호/읽기전용이면 아래에서 사유를 표시한다.
                 if (name != Fields[0] && profile.InstanceFields.Contains(name) && rows.All(r => r.Name != name) &&
                     (instance ? sourceRows.Any(r => r.Name == name) :
                         instanceNames.TryGetValue((first.ModelPath.ToUpperInvariant(), first.OwnerId), out var names) && names.Contains(name))) return;
+                var candidates = Candidates(rows, name, instance);
+                void Skip(string why)
+                {
+                    skipped[name]++;
+                    notes.Add($"{label} / {name}: 확인 필요 — {why}. 기존값 유지");
+                    plan.RecordKacBlanks(profile, first, candidates, name, value, why);
+                }
                 if (string.IsNullOrWhiteSpace(value)) { Skip(basis); return; }
-                // 이름이 같은 다른 저장형식도 모호한 대상으로 취급한다. 임의 첫 매개변수 선택 금지.
-                var candidates = name == Fields[0]
-                    ? rows.Where(r => r.ParameterKey == (instance ? IfcInstanceKey : IfcTypeKey)).ToList()
-                    : rows.Where(r => r.Name == name).ToList();
-                // 이전 룰셋의 명시적 사용자 정의 텍스트 필드도 보존하되 다른 기본 IFC 필드와 혼동하지 않는다.
-                if (name == Fields[0] && candidates.Count == 0)
-                    candidates = rows.Where(r => r.Name == name && !r.ParameterKey.StartsWith("builtin:", StringComparison.Ordinal)).ToList();
-                if (candidates.Count != 1) { Skip($"{first.Scope} 매개변수 {candidates.Count}개"); return; }
+                if (candidates.Count != 1) { Skip($"{first.Scope} 매개변수 {candidates.Count}개 · {basis}"); return; }
                 var row = candidates[0];
                 if (row.Storage != "String" || row.Editor != "텍스트" ||
                     !(row.DataType == "autodesk.spec:spec.string-2.0.0" || row.DataType == "autodesk.spec.aec:multilineText-2.0.0" || sample && row.DataType == "text") || !row.Editable)
-                { Skip(!row.Editable ? row.Status : "텍스트 자료형이 아님"); return; }
+                { Skip(!row.Editable ? (string.IsNullOrWhiteSpace(row.Status) ? "지원하는 편집 방식이 없습니다." : row.Status) : "텍스트 자료형이 아님 · " + row.DataType); return; }
                 if (pendingByKey.TryGetValue(row.Key, out var old) && (old.Mode != "입력" || old.Value != value))
                     throw new InvalidOperationException($"{label} / {name}: 기존 변경과 룰셋 값이 달라 전체 보류했습니다. 기존 변경을 제외한 뒤 다시 불러오세요.");
                 var staged = EditPlanner.Stage([row], value);
                 if (staged.Count == 0) { identical++; same[name]++; }
                 foreach (var edit in staged)
                 {
+                    plan.RecordKacBlanks(profile, first, candidates, name, value, basis, planned: true);
                     edit.MaterialSource = material;
                     edit.Reason = $"룰셋: {file.Name} / {code} / {basis}";
                     plan.Edits.Add(edit);
@@ -242,13 +274,17 @@ public static class KacRulePlanner
             Assign("다음으로 IFC로 내보내기", ifc?.Value, ifc?.Source ?? "IFC 매핑 없음");
             Assign("제작정보", profile.ManufacturerInfo, "고정값");
             var classification = classifications.GetValueOrDefault(code);
-            Assign("KBIMS-부위코드", classification?.Kbims, classification?.KbimsSource is { Length: > 0 } ks ? ks : "해당 코드의 KBIMS 값 없음");
-            Assign("조달청표준공사코드", classification?.Procurement, classification?.ProcurementSource is { Length: > 0 } ps ? ps : "해당 코드의 조달청 값 없음");
+            string ClassificationBasis(string field, string? value, string? sourceCell) =>
+                classification == null ? $"분류표에 유형 코드 {code}가 없습니다." :
+                string.IsNullOrWhiteSpace(value) ? $"분류표의 {code} 행에 {field} 값이 없습니다. {sourceCell}".TrimEnd() :
+                string.IsNullOrWhiteSpace(sourceCell) ? $"분류표 {code} · {field}" : sourceCell;
+            Assign("KBIMS-부위코드", classification?.Kbims, ClassificationBasis("KBIMS", classification?.Kbims, classification?.KbimsSource));
+            Assign("조달청표준공사코드", classification?.Procurement, ClassificationBasis("조달청", classification?.Procurement, classification?.ProcurementSource));
             var material = source.OuterMaterial;
             var materialOk = material != null && material.Reason.Length == 0 && material.Fingerprint.Length > 0;
             var fallback = profile.UnresolvedMaterialValue == "ND" && CanUseMaterialFallback(material);
             Assign("재료명", materialOk ? MaterialName(material!) : fallback ? "ND" : null,
-                materialOk ? material!.Basis + " / " + material.Name : fallback ? "재료 미확인 → ND / " + material!.Reason : material?.Reason is { Length: > 0 } mr ? mr : "외측 재료 정보 없음 — 모델 다시 조회 필요",
+                materialOk ? (string.IsNullOrWhiteSpace(MaterialName(material!)) ? "재료명에서 KAC- 접두어를 제외하면 이름이 비어 있습니다." : material!.Basis + " / " + material.Name) : fallback ? "재료 미확인 → ND / " + material!.Reason : material?.Reason is { Length: > 0 } mr ? mr : "외측 재료 정보 없음 — 모델 다시 조회 필요",
                 materialOk || fallback ? material : null);
             Assign("업체명", profile.Company, "고정값");
             if (changed.ContainsKey("층") && (!instance || profile.InstanceFields.Contains("층")))
@@ -256,15 +292,21 @@ public static class KacRulePlanner
                 var floors = rows.Where(r => r.Name == "층").ToList();
                 if (floors.Count > 1)
                 {
+                    plan.RecordKacBlanks(profile, first, floors, "층", null, "동명 매개변수를 하나로 특정할 수 없습니다.");
                     skipped["층"]++;
                     notes.Add($"{label} / 층: 확인 필요 — 동명 매개변수 {floors.Count}개. 기존값 유지");
                 }
                 else if (floors.Count == 1)
                 {
                     var floor = floors[0];
-                    if (!floor.HasValue || string.IsNullOrWhiteSpace(floor.Raw)) emptyFloors++;
+                    if (!floor.HasValue || string.IsNullOrWhiteSpace(floor.Raw))
+                    {
+                        emptyFloors++;
+                        plan.RecordKacBlanks(profile, first, floors, "층", null, "기존 층 표기를 정리하는 규칙입니다. 원래 층 값이 비어 있어 기준층을 정할 수 없습니다.");
+                    }
                     else Assign("층", NormalizedFloorName(floor.Raw), "기존 층 텍스트 정리 (GL 높이 접두어 제거 / 지상·지하 층명). 인식 불가 값은 유지");
                 }
+                else if (profile.ReportUnfilled) Assign("층", null, "정리할 층 매개변수가 없습니다.");
             }
         }
         plan.Notes.Add($"KAC-A-/KAC-S- 유형 {plan.MatchedOwners:N0}개 · 배치 요소 {instances:N0}개 · 변경 {plan.Edits.Count:N0}개 · 동일값 {identical:N0}개 · 확인 필요 {notes.Count:N0}개 · 코드 형식 제외 {outside:N0}개");

@@ -46,6 +46,7 @@ public static class RuleBatch
             var plan = Evaluate(file);
             result.Notes.Add(file.Name);
             result.Notes.AddRange(plan.Notes);
+            foreach (var report in plan.KacBlankReports) result.KacBlankReports[report.Key] = report.Value;
             result.RoomEstimates.AddRange(plan.RoomEstimates);
             foreach (var edit in plan.Edits)
             {

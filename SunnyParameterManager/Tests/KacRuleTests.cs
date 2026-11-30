@@ -82,6 +82,53 @@ internal static class KacRuleTests
             !QueryPlan.FromRules(retry).IncludeOuterMaterial, "프로젝트정보와 지정한 세 속성만 재검토·복구");
         projectNumber.Display="1A002-1";
         check(Plan(retryRows,retry).Edits.All(e=>e.Field!="건축물번호"), "재실행 때 정상 건축물번호 변경 없음");
+        var blankRule = File();
+        blankRule.Kac!.ReportUnfilled = true;
+        blankRule.Kac.NormalizeFloorName = true;
+        blankRule.Kac.Classification[0].Procurement = "";
+        var blankRows = Rows();
+        foreach (var r in blankRows.Where(r => r.Name is "제작정보" or "조달청표준공사코드" or "업체명"))
+        { r.Display = r.Raw = " "; }
+        blankRows.Single(r => r.Name == "제작정보").BlockReason = "그룹 제한";
+        var blankPlan = Plan(blankRows, blankRule);
+        var blanks = blankPlan.KacBlankReports[blankRule.Kac];
+        check(blanks.Count == 4 && blanks.Single(b => b.Field == "층").Condition == "매개변수 없음" &&
+            blanks.Single(b => b.Field == "제작정보") is { Reason: "그룹 제한", Expected: "KAC-v1.0" } &&
+            blanks.Single(b => b.Field == "조달청표준공사코드").Reason.Contains("시트!H100"), "빈 값·정의 없음·기준표 공란을 근거와 함께 구분");
+        var approved = blankPlan.Edits.ToDictionary(e => e.Original.Key);
+        var outcomes = new Dictionary<string, Response?> { ["A"] = new() { Success = true } };
+        check(KacBlankItem.AfterApply(blanks, approved, outcomes).Count() == 3, "저장된 공란은 미입력 엑셀에서 제외");
+        outcomes["A"] = new() { RequiresAttention=true, CentralSynchronized=true };
+        check(KacBlankItem.AfterApply(blanks, approved, outcomes).Count() == 3, "동기화 후 반환 경고를 미입력으로 오인하지 않음");
+        outcomes["A"] = new() { Message="차용 중" };
+        check(KacBlankItem.AfterApply(blanks, approved, outcomes).Single(b => b.Field == "업체명").Reason.Contains("차용 중"), "저장 실패 원인 표시");
+        outcomes["A"] = null;
+        check(KacBlankItem.AfterApply(blanks, approved, outcomes).Single(b => b.Field == "업체명").Condition.Contains("확인 필요"), "응답 불명은 공란 확정 금지");
+        outcomes.Clear();
+        check(KacBlankItem.AfterApply(blanks, approved, outcomes).Any(b => b.Reason.Contains("시작하지 않았")), "후속 모델 미처리 구분");
+        check(KacBlankItem.AfterApply(blanks, new Dictionary<string,ValueEdit>(), outcomes).Any(b => b.Reason.Contains("목록에 포함되지")), "직접 제외한 변경 구분");
+        var second = blanks[0] with { ModelPath = "B", Model = "B" };
+        var folder = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "SunnyKac-" + Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(folder);
+        var rulePath = System.IO.Path.Combine(folder, "보고서.sunnyrules.json");
+        try
+        {
+            string Save() => SunnyParameterManager.Desktop.KacBlankWorkbook.Save(rulePath, [.. blanks, second])!;
+            var first = Save();
+            var bytes = System.IO.File.ReadAllBytes(first);
+            var next = Save();
+            check(first != next && System.IO.File.ReadAllBytes(first).SequenceEqual(bytes), "같은 날 두 번 저장해도 최초 미입력 엑셀 보존");
+            using var zip = System.IO.Compression.ZipFile.OpenRead(first);
+            string Xml(string name) { using var stream = zip.GetEntry(name)!.Open(); return System.Xml.Linq.XDocument.Load(stream).ToString(); }
+            check(Xml("xl/workbook.xml").Contains("미입력 요약") && Xml("xl/worksheets/sheet2.xml").Contains("그룹 제한") &&
+                Xml("xl/worksheets/sheet3.xml").Contains(">B<") && Xml("xl/worksheets/sheet1.xml").Contains("건수"), "모델별 상세와 요약 XLSX 내용 검증");
+            check(SunnyParameterManager.Desktop.KacBlankWorkbook.Save(rulePath, []) == null, "미입력 0건은 빈 파일 생성 안 함");
+        }
+        finally
+        {
+            foreach (var output in System.IO.Directory.EnumerateFiles(folder, "*.xlsx")) System.IO.File.Delete(output);
+            System.IO.Directory.Delete(folder);
+        }
         var materialEdit = Plan(Rows()).Edits.Single(e => e.Field == "재료명");
         KacRulePlanner.CheckMaterial(materialEdit, materialEdit.MaterialSource); check(true, "재료 최신성 일치");
         reject(() => KacRulePlanner.CheckMaterial(materialEdit, new() { Name = "KAC-철근콘크리트", Basis = "유형 단일 재료", Fingerprint = "다른층" }), "외측층 변경 차단");

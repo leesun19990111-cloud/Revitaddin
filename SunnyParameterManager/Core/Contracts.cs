@@ -6,7 +6,7 @@ namespace SunnyParameterManager.Core;
 public static class Protocol
 {
     public const int Version = 1;
-    public const string Release = "0.8.6";
+    public const string Release = "0.8.7";
     public static readonly JsonSerializerOptions Json = new() { WriteIndented = false };
     public static string SessionsRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SunnyTools", "ParameterManager", "Sessions");
     public static string SessionFolder(string id) => Path.Combine(SessionsRoot, Guid.ParseExact(id, "N").ToString("N"));
@@ -32,6 +32,9 @@ public static class Protocol
 
 public sealed class ModelSnapshot
 {
+    // 조회와 같은 수명으로 보관한다. 작업 파일을 다시 열어도 동일한 검토 결과로 보고한다.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, List<KacBlankItem>>? KacBlankReviews { get; set; }
     public string Path { get; set; } = "";
     public string CanonicalPath { get; set; } = "";
     public string Title { get; set; } = "";

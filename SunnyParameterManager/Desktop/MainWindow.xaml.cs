@@ -565,6 +565,7 @@ public partial class MainWindow : Window
             var path = RoomReviewWorkbook.Save(RoomReviewWorkbook.PathForRule(review.Path), snapshots, RoomSpaceAudit.Inspect(snapshots));
             plan.Notes.Add($"룸 검토 미배치 룸 {snapshots.Sum(m => RoomReviewRules.UnplacedRooms(m).Count):N0}개 · 엑셀 첫 시트에서 확인\n룸 검토 엑셀 (조회 당시 값) · " + path);
         }
+        PrepareKacBlankReports(plan);
         AddRoomEstimateReviewNote(plan);
         foreach (var edit in plan.Edits) _edits[edit.Original.Key] = edit;
         RuleSummary.Text = string.Join("\n", plan.Notes);
@@ -578,6 +579,35 @@ public partial class MainWindow : Window
     private void TransferSourceChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_initialized && _loadedRules?.ProjectParameterTransfer == true) InvalidateProjectTransfer();
+    }
+
+    private IEnumerable<RuleSelection> KacReportRules() => _loadedRules == null ? [] :
+        _additionalRules.Prepend(new RuleSelection(_loadedRules, _loadedRulePath)).Where(r => r.File.Kac?.ReportUnfilled == true);
+
+    private void PrepareKacBlankReports(RulePlan plan)
+    {
+        foreach (var rule in KacReportRules())
+        {
+            if (!plan.KacBlankReports.TryGetValue(rule.File.Kac!, out var items)) continue;
+            if (string.IsNullOrEmpty(rule.Path)) throw new InvalidOperationException("미입력 엑셀을 저장할 룰셋 파일을 다시 선택하세요.");
+            var byModel = items.ToLookup(r => r.ModelPath, StringComparer.OrdinalIgnoreCase);
+            var staged = plan.Edits.Concat(_edits.Values).Select(e => e.Original.Key).ToHashSet();
+            bool awaitsApply = items.Any(r => r.Planned || staged.Contains(r.Key));
+            foreach (var model in _models)
+            {
+                var snap = model.Snapshot!;
+                snap.KacBlankReviews?.Remove(rule.Path);
+                if (!awaitsApply) continue;
+                var entries = byModel[model.Path].ToList();
+                if (entries.Count == 0) continue;
+                snap.KacBlankReviews ??= new(StringComparer.OrdinalIgnoreCase);
+                snap.KacBlankReviews[rule.Path] = entries;
+            }
+            if (awaitsApply) plan.Notes.Insert(0, "KAC 미입력 사유는 최종 적용 후 룰셋 폴더에 엑셀로 저장합니다.");
+            else if (KacBlankWorkbook.Save(rule.Path, items) is { } path)
+                plan.Notes.Insert(0, "KAC 미입력 사유 엑셀 · " + path);
+            else plan.Notes.Insert(0, "KAC 미입력 확인 대상이 없습니다.");
+        }
     }
 
     private string? RoomEstimateFolder()
@@ -757,6 +787,7 @@ public partial class MainWindow : Window
             if (!ReferenceEquals(file, _loadedRules)) throw new InvalidOperationException("선택한 유형 코드 보정 룰셋을 다시 불러오세요.");
             typeCodeReport = TypeCodeWorkbook.Save(TypeCodeWorkbook.PathForRule(_loadedRulePath), plan.TypeCodeFindings);
         }
+        PrepareKacBlankReports(plan);
         AddRoomEstimateReviewNote(plan);
         foreach (var item in _models)
         foreach (var notice in item.Snapshot!.Notices.Where(n => n.StartsWith("다른 사용자 소유로 감지된 대상", StringComparison.Ordinal)))
@@ -931,19 +962,25 @@ public partial class MainWindow : Window
         if (new ApplyConfirmationWindow(this, groups.Count, details).ShowDialog() != true) return;
         await Run(async () =>
         {
-            await _worker.Connect(RevitPathBox.Text.Trim());
+            var reports = KacReportRules().Where(r => r.Path != null).ToDictionary(r => r.Path!, r =>
+                _models.Where(m => m.Snapshot is { RequiresRequery: false })
+                    .SelectMany(m => m.Snapshot!.KacBlankReviews?.GetValueOrDefault(r.Path!) ?? []).ToList(), StringComparer.OrdinalIgnoreCase);
+            var outcomes = new Dictionary<string, Response?>(StringComparer.OrdinalIgnoreCase);
             MainTabs.SelectedIndex = 2;
             int completed = 0;
             var estimateStatuses = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             try
             {
+                await _worker.Connect(RevitPathBox.Text.Trim());
                 foreach (var group in groups)
                 {
                     if (_stopRequested) { ReportBox.AppendText($"사용자 중지로 나머지 {groups.Count - groups.IndexOf(group)}개 모델은 처리하지 않았습니다. 변경 예정은 유지합니다.\n"); break; }
                     var item = _models.Single(m => m.Path == group.Key);
                     var snapshot = item.Snapshot ?? throw new InvalidOperationException("대상 모델을 다시 조회하세요.");
                     estimateStatuses[group.Key] = "반영 여부 확인 필요";
+                    outcomes[group.Key] = null;
                     var result = await _worker.Send(new Request { Operation = "적용", Path = item.Path, Identity = snapshot.Identity, CanonicalPath = snapshot.CanonicalPath, Confirmed = true, LocalChangesConfirmed = local, Edits = group.ToList(), CleanupRules = group.Any(e => e.KacCleanup) ? _loadedRules : null });
+                    outcomes[group.Key] = result;
                     estimateStatuses[group.Key] = result.Success ? "임시값 적용 완료" :
                         result.RequiresAttention ? "반영 여부 확인 필요" : "미반영 · 적용 실패";
                     ReportBox.AppendText($"\n[{DateTime.Now:HH:mm:ss}] {item.Title}\n{result.Stage} · {result.Message}\n작업/복구 경로: {result.RecoveryPath}\n변경 전 파일 백업: {result.BackupPath}\n");
@@ -974,6 +1011,20 @@ public partial class MainWindow : Window
             }
             finally
             {
+                if (reports.Count > 0)
+                {
+                    var approved = approvedEdits.ToDictionary(e => e.Original.Key);
+                    foreach (var (rulePath, items) in reports)
+                    {
+                        if (items.Count == 0) continue;
+                        try
+                        {
+                            var path = KacBlankWorkbook.Save(rulePath, KacBlankItem.AfterApply(items, approved, outcomes));
+                            ReportBox.AppendText(path == null ? "\nKAC 미입력 확인 대상이 없습니다.\n" : "\nKAC 미입력 사유 엑셀 · " + path + "\n");
+                        }
+                        catch (Exception ex) { ReportBox.AppendText($"\nKAC 미입력 엑셀 저장 실패 · {rulePath} · {ex.Message}\n"); }
+                    }
+                }
                 if (estimateRows.Count > 0)
                 {
                     var estimates = estimateRows.Select(e => e.RoomEstimate! with
