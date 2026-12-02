@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Xml.Linq;
 using SunnyParameterManager.Core;
 
 namespace SunnyParameterManager.Desktop;
@@ -39,13 +40,15 @@ public sealed class WorkerClient
         if (_process is { HasExited: false }) throw new InvalidOperationException("이전에 시작한 작업용 Revit이 남아 있습니다. 그 창의 시작/오류 상태를 확인하고 종료한 뒤 다시 연결하세요.");
         if (!File.Exists(revitExe) || !string.Equals(Path.GetFileName(revitExe), "Revit.exe", StringComparison.OrdinalIgnoreCase) || FileVersionInfo.GetVersionInfo(revitExe).FileMajorPart != 26)
             throw new InvalidOperationException("Revit 2026의 Revit.exe를 지정하세요.");
-        var manifest = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Autodesk", "Revit", "Addins", "2026", "SunnyParameterManager.addin");
-        if (!File.Exists(manifest)) throw new InvalidOperationException("연결 모듈이 설치되지 않았습니다. 배포 폴더의 SunnyTools_Install.exe로 매개변수 관리자를 설치하세요.");
+        var manifest = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "Autodesk", "Revit", "Addins", "2026", WorkerRegistration.ManifestName);
+        var application = Path.GetDirectoryName(typeof(WorkerClient).Assembly.Location)!;
+        RequireStandaloneRegistration(manifest, Path.Combine(application, "Bridge", WorkerRegistration.BridgeFile));
         _folder = Protocol.SessionFolder(Guid.NewGuid().ToString("N")); Directory.CreateDirectory(_folder);
         _token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         var start = new ProcessStartInfo(revitExe) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(revitExe)!, WindowStyle = ProcessWindowStyle.Minimized };
-        start.Environment["SUNNY_PARAMETER_SESSION"] = Path.GetFileName(_folder);
-        start.Environment["SUNNY_PARAMETER_TOKEN"] = _token;
+        start.Environment[WorkerRegistration.SessionVariable] = Path.GetFileName(_folder);
+        start.Environment[WorkerRegistration.TokenVariable] = _token;
         _process = Process.Start(start) ?? throw new InvalidOperationException("작업용 Revit을 시작하지 못했습니다.");
         NeedsAttention = false;
         CanRestartForRead = false;
@@ -75,6 +78,27 @@ public sealed class WorkerClient
             NeedsAttention = true;
             _attentionDetail = ex.Message;
             throw;
+        }
+    }
+
+    internal static void RequireStandaloneRegistration(string manifest, string assembly)
+    {
+        const string message = "이 Sunny 버전의 독립형 연결 모듈이 등록되지 않았습니다. 함께 제공된 SunnyTools_Install.exe를 실행하세요.";
+        if (!File.Exists(manifest) || !File.Exists(assembly) ||
+            !File.Exists(Path.Combine(Path.GetDirectoryName(assembly)!, WorkerRegistration.CoreFile)))
+            throw new InvalidOperationException(message);
+        try
+        {
+            var registration = XDocument.Load(manifest);
+            var registeredAssembly = (string?)registration.Root?.Element("AddIn")?.Element("Assembly");
+            if (!WorkerRegistration.IsOwned(registration, WorkerRegistration.AddInId) ||
+                !Path.IsPathFullyQualified(registeredAssembly ?? "") ||
+                !string.Equals(Path.GetFullPath(registeredAssembly!), Path.GetFullPath(assembly), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(message);
+        }
+        catch (Exception ex) when (ex is System.Xml.XmlException or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            throw new InvalidOperationException(message, ex);
         }
     }
 

@@ -22,8 +22,8 @@ public sealed class WorkerApplication : IExternalApplication, IExternalEventHand
     {
         try
         {
-            var id = Environment.GetEnvironmentVariable("SUNNY_PARAMETER_SESSION");
-            var token = Environment.GetEnvironmentVariable("SUNNY_PARAMETER_TOKEN");
+            var id = Environment.GetEnvironmentVariable(WorkerRegistration.SessionVariable);
+            var token = Environment.GetEnvironmentVariable(WorkerRegistration.TokenVariable);
             if (!Guid.TryParseExact(id, "N", out _) || token?.Length != 64) return Result.Succeeded;
             _folder = Protocol.SessionFolder(id!);
             _token = token;
