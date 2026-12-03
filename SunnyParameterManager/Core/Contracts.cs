@@ -6,7 +6,7 @@ namespace SunnyParameterManager.Core;
 public static class Protocol
 {
     public const int Version = 1;
-    public const string Release = "0.8.9";
+    public const string Release = "0.9.0";
     public static readonly JsonSerializerOptions Json = new() { WriteIndented = false };
     public static string SessionsRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SunnyTools", "ParameterManager", "Sessions");
     public static string SessionFolder(string id) => Path.Combine(SessionsRoot, Guid.ParseExact(id, "N").ToString("N"));
@@ -57,6 +57,8 @@ public sealed class ModelSnapshot
     public DefinitionSnapshot? Definitions { get; set; }
     public List<MaterialAuditItem>? MaterialAuditItems { get; set; }
     public TypePropertyReviewSnapshot? TypePropertyReview { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ValueAuditSnapshot? ValueAudit { get; set; }
     public ProjectBasePointAudit? ProjectBasePointAudit { get; set; }
     public CentralRebuildEvidence? CentralRebuild { get; set; }
     public void ConnectCatalogs()

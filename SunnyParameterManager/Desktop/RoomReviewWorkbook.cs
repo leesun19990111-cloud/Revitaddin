@@ -76,10 +76,11 @@ public static class RoomReviewWorkbook
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
 
-    internal static List<string> SheetNames(IReadOnlyList<ModelSnapshot> models, string? reservedName = null)
+    internal static List<string> SheetNames(IReadOnlyList<ModelSnapshot> models, string? reservedName = null, params string[] otherReservedNames)
     {
         var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (reservedName != null) used.Add(reservedName);
+        used.UnionWith(otherReservedNames);
         var names = new List<string>(models.Count);
         for (var i = 0; i < models.Count; i++)
         {
@@ -218,11 +219,21 @@ public static class RoomReviewWorkbook
     private const string Styles = """
         <?xml version="1.0" encoding="utf-8"?>
         <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-          <fonts count="4"><font><sz val="9"/><color rgb="FF244036"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/></font><font><b/><sz val="9"/><color rgb="FF20543B"/></font><font><b/><sz val="9"/><color rgb="FF9C0006"/></font></fonts>
+          <fonts count="5"><font><sz val="9"/><color rgb="FF244036"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/></font><font><b/><sz val="9"/><color rgb="FF20543B"/></font><font><b/><sz val="9"/><color rgb="FF9C0006"/></font><font><b/><u/><sz val="9"/><color rgb="FF165C39"/></font></fonts>
           <fills count="6"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFE8DE"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FF256B4A"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFEAF5EE"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFA8B0"/><bgColor indexed="64"/></patternFill></fill></fills>
           <borders count="2"><border/><border><left style="thin"><color rgb="FFB91C1C"/></left><right style="thin"><color rgb="FFB91C1C"/></right><top style="thin"><color rgb="FFB91C1C"/></top><bottom style="thin"><color rgb="FFB91C1C"/></bottom></border></borders>
           <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-          <cellXfs count="6"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="0" fillId="2" borderId="0" xfId="0" applyFill="1"/><xf numFmtId="0" fontId="1" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1"><alignment vertical="center"/></xf><xf numFmtId="0" fontId="0" fillId="4" borderId="0" xfId="0" applyFill="1"/><xf numFmtId="0" fontId="2" fillId="4" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="0" fontId="3" fillId="5" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/></cellXfs>
+          <cellXfs count="9">
+            <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+            <xf numFmtId="0" fontId="0" fillId="2" borderId="0" xfId="0" applyFill="1"/>
+            <xf numFmtId="0" fontId="1" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1"><alignment vertical="center"/></xf>
+            <xf numFmtId="0" fontId="0" fillId="4" borderId="0" xfId="0" applyFill="1"/>
+            <xf numFmtId="0" fontId="2" fillId="4" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
+            <xf numFmtId="0" fontId="3" fillId="5" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>
+            <xf numFmtId="0" fontId="4" fillId="4" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
+            <xf numFmtId="0" fontId="0" fillId="2" borderId="0" xfId="0" applyFill="1" applyAlignment="1"><alignment wrapText="1" vertical="center"/></xf>
+            <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment wrapText="1" vertical="center"/></xf>
+          </cellXfs>
           <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
         </styleSheet>
         """;

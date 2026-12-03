@@ -29,6 +29,7 @@ internal static class Program
             GuardhouseRoomTests.Run(Check, Reject);
             RoomReviewTests.Run(Check, Reject);
             TypePropertyReviewTests.Run(Check, Reject);
+            ValueAuditTests.Run(Check, Reject);
             TransferTempCleanupTests.Run(Check);
             SpecRuleTests.Run(Check, Reject);
             SpecRemoveOnlyTests.Run(Check, Reject);

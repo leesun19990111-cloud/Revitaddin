@@ -302,6 +302,11 @@ public partial class MainWindow : Window
     }
     private async Task ReadRegisteredModels(bool onlyUnread, IReadOnlyCollection<string>? selectedPaths = null)
     {
+        if (_loadedRules?.ValueAudit != null)
+        {
+            await RunValueAudit(onlyUnread ? null : selectedPaths);
+            return;
+        }
         _batchReviewed = false;
         if (_loadedRules?.ProjectParameterTransfer == true) InvalidateProjectTransfer();
         bool completed = false;
@@ -495,7 +500,7 @@ public partial class MainWindow : Window
             StatusText.Text = "여러 룰셋을 선택했습니다. 대상 파일을 조회한 뒤 ‘룰셋 변경 검토’를 누르세요.";
             return;
         }
-        if (!_loadedRules!.ProjectParameterTransfer && _models.Count > 0 && _models.All(m => m.Snapshot != null && !m.Snapshot.RequiresRequery &&
+        if (_loadedRules!.ValueAudit == null && !_loadedRules.ProjectParameterTransfer && _models.Count > 0 && _models.All(m => m.Snapshot != null && !m.Snapshot.RequiresRequery &&
             (!_loadedRules!.MaterialAudit || m.Snapshot.MaterialAuditItems != null) &&
             (_loadedRules.TypePropertyReview == null || m.Snapshot.Query?.TypeReview != null && m.Snapshot.TypePropertyReview?.FormatVersion == TypePropertyReviewSnapshot.CurrentFormatVersion) &&
             (!_loadedRules.ProjectBasePointAudit || m.Snapshot.ProjectBasePointAudit != null) &&
@@ -508,7 +513,8 @@ public partial class MainWindow : Window
         if (_busy) throw new InvalidOperationException("조회가 끝난 뒤 룰셋을 바꾸세요.");
         QueryPlan.FromRules(file);
         if (file.SampleOnly && !_sample) throw new InvalidOperationException("연습용 룰셋은 샘플 모드에서만 사용하세요.");
-        if ((file.MaterialAudit || file.ProjectBasePointAudit || file.RebuildCentral || file.ProjectParameterTransfer || file.RoomReview || file.TypePropertyReview != null) && _edits.Count > 0)
+        if (file.ValueAudit != null && _sample) throw new InvalidOperationException("값 검토는 실제 RVT 파일을 선택해 실행하세요.");
+        if ((file.MaterialAudit || file.ProjectBasePointAudit || file.RebuildCentral || file.ProjectParameterTransfer || file.RoomReview || file.TypePropertyReview != null || file.ValueAudit != null) && _edits.Count > 0)
             throw new InvalidOperationException("이 전용 룰셋은 기존 변경 예정과 함께 진행할 수 없습니다. 변경을 먼저 적용·제외하거나 작업 파일로 보관하세요.");
         if (file.Spec?.RemoveOnly == true && _edits.Values.Any(e => e.DefinitionFix?.Action != SpecRulePlanner.ActionRemove || e.DefinitionFix.Removal == null))
             throw new InvalidOperationException("기존 변경 예정이 남아 있어 삭제 전용 룰셋으로 바꾸지 않았습니다. ‘변경 내용 확인’에서 기존 변경을 제외한 뒤 불러오세요.");
@@ -520,8 +526,8 @@ public partial class MainWindow : Window
         CentralRebuildGrid.Visibility = ProjectTransferGrid.Visibility = Visibility.Collapsed; EditsGrid.Visibility = Visibility.Visible;
         CopyExpander.IsExpanded = file.ProjectParameterTransfer;
         TransferSourceHint.Visibility = file.ProjectParameterTransfer ? Visibility.Visible : Visibility.Collapsed;
-        EditActions.Visibility = file.ProjectParameterTransfer ? Visibility.Collapsed : Visibility.Visible;
-        ReviewExplanation.Text = file.GuardhouseRooms ? "파일명에 초소 또는 망루가 포함된 RVT의 룸을 정리합니다. 배치된 룸의 번호는 001로 설정하고 미배치 룸은 삭제 예정으로 표시합니다." : file.TypePropertyReview != null ? "룰셋에 지정된 유형명과 매개변수를 모델별 엑셀로 검토합니다." : file.RoomReview ? "ROOM 전체를 모델별 20열 엑셀로 저장합니다. RVT 값은 변경하지 않습니다." : file.ProjectParameterTransfer
+        EditActions.Visibility = file.ProjectParameterTransfer || file.ValueAudit != null ? Visibility.Collapsed : Visibility.Visible;
+        ReviewExplanation.Text = file.ValueAudit != null ? "중앙모델의 이름·매개변수·문자에서 일치 항목을 찾아 모델별 엑셀을 저장합니다. 중앙모델명을 클릭하면 상세 시트로 이동합니다." : file.GuardhouseRooms ? "파일명에 초소 또는 망루가 포함된 RVT의 룸을 정리합니다. 배치된 룸의 번호는 001로 설정하고 미배치 룸은 삭제 예정으로 표시합니다." : file.TypePropertyReview != null ? "룰셋에 지정된 유형명과 매개변수를 모델별 엑셀로 검토합니다." : file.RoomReview ? "ROOM 전체를 모델별 20열 엑셀로 저장합니다. RVT 값은 변경하지 않습니다." : file.ProjectParameterTransfer
             ? "기준 파일과 대상 파일을 확인합니다. 적용할 때 각 대상에서 Revit 기본 '프로젝트 표준 전송'을 실행하고 '프로젝트 매개변수'만 선택합니다."
             : file.RoomUse?.EstimateUncertain == true ? "애매한 실명의 임시값과 근거를 변경 목록에서 확인하세요. 최종 적용 후 룰셋 폴더에 결과 엑셀을 저장합니다."
             : file.RoomUse?.SpaceClassification == true ? "실명으로 용도와 공간분류코드를 판정합니다. 각 필드의 기존 값·제안 값·근거를 확인한 뒤 저장하세요. 공간분류코드를 확정할 수 없는 룸은 기존 값을 유지합니다."
@@ -530,6 +536,7 @@ public partial class MainWindow : Window
         RuleSummaryPanel.Visibility = Visibility.Collapsed;
         UpdatePending();
         StatusText.Text = file.ProjectParameterTransfer ? "기준 파일을 ‘다른 파일에서 값 가져오기’에서 고르고 ‘룰셋 변경 검토’를 누르세요." : _models.Count == 0 ? "룰셋 준비 완료. 이제 RVT 파일을 선택하세요." :
+            file.ValueAudit != null ? "값 검토 룰셋을 불러왔습니다. ‘값 검토 · 엑셀 저장’을 누르세요." :
             "룰셋 준비 완료. 필요한 항목이 부족하면 ‘파일 관리 → 다시 조회’를 누르세요.";
     }
     private void UseFullQuery(object sender, RoutedEventArgs e) => Guard(() =>
@@ -542,8 +549,62 @@ public partial class MainWindow : Window
     });
     private async void ReviewLoadedRules(object sender, RoutedEventArgs e)
     {
-        if (_loadedRules?.ProjectParameterTransfer == true) await ReviewProjectParameterTransfer();
+        if (_loadedRules?.ValueAudit != null) await RunValueAudit();
+        else if (_loadedRules?.ProjectParameterTransfer == true) await ReviewProjectParameterTransfer();
         else Guard(PrepareSelectedRules);
+    }
+
+    private Task RunValueAudit(IReadOnlyCollection<string>? selectedPaths = null) => Run(async () =>
+    {
+        var file = _loadedRules!;
+        if (_sample || _edits.Count > 0 || file.ValueAudit == null)
+            throw new InvalidOperationException("값 검토는 변경 예정이 없는 실제 RVT에서 실행하세요.");
+        var targets = _models.Where(m => selectedPaths == null || selectedPaths.Contains(m.Path, StringComparer.OrdinalIgnoreCase))
+            .ToDictionary(m => m.Path, StringComparer.OrdinalIgnoreCase);
+        if (targets.Count == 0) throw new InvalidOperationException("먼저 값을 검토할 RVT를 추가하세요.");
+        var query = QueryPlan.FromRules(file);
+        var destination = ValueAuditWorkbook.PathForRule(_loadedRulePath);
+        StatusText.Text = "값 검토용 Revit 연결을 준비하고 있습니다.";
+        if (_worker.NeedsAttention)
+        {
+            if (!_worker.CanRestartForRead)
+                throw new InvalidOperationException("작업용 Revit의 이전 결과를 먼저 확인하세요.");
+            if (!await RestartAuditWorker()) return;
+        }
+        else await _worker.Connect(RevitPathBox.Text.Trim());
+
+        var models = await ValueAuditBatch.Run(targets.Keys, path =>
+        {
+            StatusText.Text = $"값 검사 중 · {Path.GetFileName(path)}";
+            if (targets.TryGetValue(path, out var item)) item.Status = "값 검사 중…";
+            return _worker.Send(new Request { Operation = "조회", Path = path, Query = query });
+        }, (path, model) =>
+        {
+            var counts = model.HitCount is { } hits ? $" · 객체 {model.ObjectCount:N0}개 / 발견 {hits:N0}건" : "";
+            if (targets.TryGetValue(path, out var item)) item.Status = $"값 검사 · {model.Status}{counts}";
+            ReportBox.AppendText($"\n{model.Name} · {model.Status}{counts}\n{model.Issue}\n");
+        }, () => _stopRequested, _ => RestartAuditWorker());
+
+        var saved = await Task.Run(() => ValueAuditWorkbook.Save(destination, models));
+        var incomplete = models.Count(m => m.Status != "완료");
+        var message = $"값 검토 엑셀 저장 · 총 {models.Count:N0}개 모델 · 확인 필요 {incomplete:N0}개\n{saved}";
+        ReportBox.AppendText("\n" + message + "\n");
+        StatusText.Text = message;
+        MainTabs.SelectedIndex = 2;
+        MessageBox.Show(this, message, "값 검토 · 엑셀 저장", MessageBoxButton.OK, MessageBoxImage.Information);
+    });
+
+    private async Task<bool> RestartAuditWorker()
+    {
+        if (MessageBox.Show(this, "조회용 Revit을 다시 연결해 남은 모델의 값 검토를 계속할까요?",
+            "조회 연결 다시 시작", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+            return false;
+        try { await _worker.RestartForReadFailure(RevitPathBox.Text.Trim()); return true; }
+        catch (Exception ex)
+        {
+            ReportBox.AppendText("\n새 조회 연결 실패 · " + ex.Message + "\n");
+            return false;
+        }
     }
 
     private void PrepareSelectedRules()
@@ -677,6 +738,7 @@ public partial class MainWindow : Window
     // 룰셋은 조회된 전체 파일로 평가한다. 그리드의 검색/행 선택 때문에 일부만 조용히 적용하면 안 된다.
     public void PrepareRules(RuleSet file)
     {
+        if (file.ValueAudit != null) throw new InvalidOperationException("‘값 검토 · 엑셀 저장’에서 새로 조회하세요.");
         if (file.ProjectParameterTransfer) throw new InvalidOperationException("기준 파일을 고른 뒤 상단 ‘룰셋 변경 검토’를 누르세요.");
         if (_busy) throw new InvalidOperationException("진행 중인 파일 작업이 끝난 후 불러오세요.");
         if (_models.Any(m => m.Snapshot?.RequiresRequery == true)) throw new InvalidOperationException("실패한 파일의 원인을 확인하고 다시 조회한 뒤 룰셋을 불러오세요.");
@@ -866,16 +928,17 @@ public partial class MainWindow : Window
         PendingText.Text = _loadedRules?.ProjectParameterTransfer == true
             ? _transferReviewed ? $"기준 {_transferSource?.Title} · 기본 표준 전송 대상 {transferCount:N0}개 모델 · 실제 파일 반영 전" : "기준 파일 선택 → 룰셋 변경 검토를 진행하세요."
             : rebuildReady ? $"새 중앙 재생성 대상 {_models.Count:N0}개 모델 · 아직 적용 전" : $"변경 예정 {_edits.Count:N0}건 / {_edits.Values.Select(e => e.Original.ModelPath).Distinct().Count()}개 모델" + (_sample ? " · 샘플: 실제 적용 불가" : heldCount > 0 ? $" · 재조회 전 보류 {heldCount:N0}건" : " · 최종 적용 전에는 파일을 수정하지 않습니다.");
-        ApplyButton.IsEnabled = !_busy && !_sample && (_additionalRules.Count == 0 || _batchReviewed) && _loadedRules?.MaterialAudit != true && _loadedRules?.ProjectBasePointAudit != true && _loadedRules?.RoomReview != true && _loadedRules?.TypePropertyReview == null &&
+        ApplyButton.IsEnabled = !_busy && !_sample && (_additionalRules.Count == 0 || _batchReviewed) && _loadedRules?.ValueAudit == null && _loadedRules?.MaterialAudit != true && _loadedRules?.ProjectBasePointAudit != true && _loadedRules?.RoomReview != true && _loadedRules?.TypePropertyReview == null &&
             (_loadedRules?.ProjectParameterTransfer == true ? transferCount > 0 : rebuildReady || applicableCount > 0) && !_worker.NeedsAttention;
         ApplyButton.Content = _loadedRules?.ProjectParameterTransfer == true ? "프로젝트 매개변수 전송 · 중앙 동기화" : _loadedRules?.RebuildCentral == true ? "새 중앙으로 교체 · 동기화" : "RVT에 저장 · 중앙 동기화";
         ReviewButton.IsEnabled = !_busy && (_loadedRules?.ProjectParameterTransfer == true ? _transferReviewed : rebuildReady || _edits.Count > 0);
         ReviewButton.Content = _loadedRules?.ProjectParameterTransfer == true ? $"③ 기본 전송 검토 ({transferCount:N0})" : rebuildReady ? $"③ 중앙 재생성 검토 ({_models.Count:N0})" : $"③ 변경 내용 확인 ({_edits.Count:N0})";
         WelcomePanel.Visibility = _models.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         RulesButton.IsEnabled = !_busy;
-        AddRulesButton.IsEnabled = !_busy && _loadedRules != null;
+        AddRulesButton.IsEnabled = !_busy && _loadedRules != null && _loadedRules.ValueAudit == null;
+        ReviewRulesButton.Content = _loadedRules?.ValueAudit != null ? "값 검토 · 엑셀 저장" : "룰셋 변경 검토";
         ReviewRulesButton.IsEnabled = !_busy && _loadedRules != null && (_loadedRules.ProjectParameterTransfer
-            ? _models.Count > 1 : _models.Count > 0 && _models.All(m => m.Snapshot != null && !m.Snapshot.RequiresRequery));
+            ? _models.Count > 1 : _models.Count > 0 && (_loadedRules.ValueAudit != null || _models.All(m => m.Snapshot != null && !m.Snapshot.RequiresRequery)));
         RulesButton.Content = _loadedRules == null ? "룰셋 먼저 불러오기" : "룰셋 바꾸기";
         WelcomeRulesButton.Content = _loadedRules == null ? "1. 룰셋 먼저 불러오기" : "선택한 룰셋 바꾸기";
         WelcomeRulesPanel.Visibility = _loadedRules == null ? Visibility.Collapsed : Visibility.Visible;
@@ -928,6 +991,7 @@ public partial class MainWindow : Window
     });
     private async void ApplyChanges(object sender, RoutedEventArgs e)
     {
+        if (_loadedRules?.ValueAudit != null) return;
         if (_loadedRules?.ProjectParameterTransfer == true) { await ApplyProjectParameterTransfer(); return; }
         if (_loadedRules?.RebuildCentral == true) { await ApplyCentralRebuild(); return; }
         if (_busy || _sample || _additionalRules.Count > 0 && !_batchReviewed || _loadedRules?.MaterialAudit == true || _loadedRules?.ProjectBasePointAudit == true || _loadedRules?.RoomReview == true || _loadedRules?.TypePropertyReview != null || _edits.Count == 0) return;

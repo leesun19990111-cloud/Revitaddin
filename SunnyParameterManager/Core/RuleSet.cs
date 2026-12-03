@@ -27,6 +27,7 @@ public sealed class RuleSet
     // Room 전체를 읽기 전용 20열 Excel로 내보낸다.
     public bool RoomReview { get; set; }
     public TypePropertyReviewProfile? TypePropertyReview { get; set; }
+    public ValueAuditProfile? ValueAudit { get; set; }
     public bool GuardhouseRooms { get; set; }
 }
 
@@ -113,6 +114,17 @@ public static class RulePlanner
 
     public static void Validate(RuleSet? file)
     {
+        if (file?.Version == 15 || file?.ValueAudit != null)
+        {
+            if (file.Version != 15 || file.ValueAudit == null || string.IsNullOrWhiteSpace(file.Name) ||
+                file.SampleOnly || file.Rules?.Count != 0 || file.Kac != null || file.Space != null || file.Spec != null ||
+                file.Cleanup || file.PreserveWorksets?.Count != 0 || file.MaterialAudit || file.TypeCodeFix ||
+                file.ProjectBasePointAudit || file.RebuildCentral || file.ProjectParameterTransfer || file.RoomUse != null ||
+                file.RoomReview || file.TypePropertyReview != null || file.GuardhouseRooms)
+                throw new InvalidOperationException("값 검토는 버전15의 읽기 전용 룰셋입니다. 다른 작업과 함께 설정하지 마세요.");
+            file.ValueAudit.Validate();
+            return;
+        }
         if (file?.Version == 14 || file?.TypePropertyReview != null)
         {
             TypePropertyReview.Validate(file!);
@@ -241,6 +253,7 @@ public static class RulePlanner
         if (file.Version == 11) return RoomUsePlanner.Plan(file, available, pending);
         if (file.Version == 13) return GuardhouseRoomRules.Plan(file, available, pending);
         if (file.Version == 14) throw new InvalidOperationException("유형속성검토는 읽기 전용입니다. 룰셋 변경 검토에서 엑셀을 만듭니다.");
+        if (file.Version == 15) throw new InvalidOperationException("값 검토는 읽기 전용입니다. ‘값 검토 · 엑셀 저장’에서 실행하세요.");
         if (file.Version == 12) throw new InvalidOperationException("룸 검토 룰셋은 읽기 전용입니다. '룰셋 변경 검토'에서 엑셀만 만듭니다.");
         var owners = available.GroupBy(r => (r.ModelPath, r.OwnerId, r.Scope)).Select(g => g.ToList()).ToList();
         var assignments = new Dictionary<string, (ParameterRow Row, string Value, string Rule)>();

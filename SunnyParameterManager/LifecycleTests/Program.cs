@@ -87,6 +87,12 @@ internal static class Program
    Check(result.Success && result.Snapshot!.Notices.Any(n => n.Contains("다른작업자") && n.Contains("요소 ID: 10")) && !State.Events.Contains("set"), "조회 때 소유 사용자·요소 번호 사전 안내");
    r = Setup(); r.Operation = "조회"; r.Query = new() { Scopes = ["유형"], Names = ["업체명"] }; result = Run(r);
    Check(result.Success && result.Snapshot!.Query!.Names.Single() == "업체명" && State.Events.SequenceEqual(new[] { "open", "close" }), "선택 조회 조건 전달·스냅샷 보존·저장 없음");
+   var valueAudit = new QueryPlan { ValueAudit = new ValueAuditProfile() };
+   r = Setup(true, true); r.Operation = "조회"; r.Query = valueAudit; r.Edits.Clear(); result = Run(r);
+   Check(result.Success && result.Snapshot!.ValueAudit!.Hits.Count == 1 && result.Snapshot.Rows.Count == 0 &&
+     State.Events.SequenceEqual(new[] { "open", "close" }), "중앙 값 검토는 분리 열기·닫기만 하고 로컬 생성이나 저장 없음: " + result.Message);
+   r = Setup(true, true); r.Operation = "조회"; r.Query = valueAudit; result = Run(r);
+   Check(!result.Success && !State.Events.Contains("open"), "값 검토에 쓰기 요청이 섞이면 모델 열기 전 차단");
    r = Setup(); r.Operation = "조회"; r.Query = new(); result = Run(r);
    Check(!result.Success && !State.Events.Contains("open"), "잘못된 선택 조회는 파일 열기 전 차단");
    r = Setup(); r.Query = new() { Scopes = ["유형"], Names = ["업체명"] }; result = Run(r);

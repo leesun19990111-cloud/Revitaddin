@@ -20,11 +20,22 @@ public sealed class QueryPlan
     public bool IncludeTypePropertyReview { get; set; }
     public TypePropertyReviewQuery? TypeReview { get; set; }
     public bool IncludeOtherElements { get; set; }
+    public ValueAuditProfile? ValueAudit { get; set; }
     // 이전 Room 조회에는 Revit 고유 이름이 없으므로 새 보고서에 재사용하지 않는다.
     public int RoomIdentityVersion { get; set; }
 
     public void Validate()
     {
+        if (ValueAudit != null)
+        {
+            if (Version != 1 || Scopes?.Count != 0 || Names?.Count != 0 || Keys?.Count != 0 ||
+                TransferOnly || IncludeOuterMaterial || IncludeCleanup || IncludeDefinitions || IncludeMaterialAudit ||
+                IncludeTypeCodeFix || IncludeProjectBasePointAudit || IncludeCentralRebuild || IncludeRoomUse ||
+                IncludeTypePropertyReview || TypeReview != null || IncludeOtherElements || RoomIdentityVersion != 0)
+                throw new InvalidOperationException("값 검토는 매개변수 편집 조회와 함께 수행할 수 없습니다.");
+            ValueAudit.Validate();
+            return;
+        }
         if (Version != 1 || Scopes == null || Names == null || Keys == null || Scopes.Count is < 1 or > 3 ||
             Scopes.Any(s => s is not ("유형" or "인스턴스" or "프로젝트 정보")) || Names.Count is < 1 or > 50000 ||
             Names.Any(string.IsNullOrWhiteSpace) || Keys.Count > 50000 || Keys.Any(string.IsNullOrWhiteSpace))
@@ -59,6 +70,7 @@ public sealed class QueryPlan
         // 이전 조회 파일의 전용 조회 범위는 새 설정을 충족한다고 추정하지 않는다.
         if (IncludeTypePropertyReview && TypeReview == null) return false;
         Validate();
+        if (ValueAudit != null || required.ValueAudit != null) return false; // 값 검토는 항상 현재 모델을 새로 읽는다.
         return IncludeTypePropertyReview == required.IncludeTypePropertyReview
             && (!required.IncludeTypePropertyReview || TypeReview!.Covers(required.TypeReview!)) && (!IncludeRoomUse || IncludeOtherElements || required.IncludeRoomUse && !required.IncludeOtherElements) &&
             required.Scopes.All(Scopes.Contains) && required.Names.All(Names.Contains) &&
@@ -68,6 +80,7 @@ public sealed class QueryPlan
     {
         RulePlanner.Validate(rules);
         var plan = new QueryPlan();
+        if (rules.ValueAudit != null) return new QueryPlan { ValueAudit = rules.ValueAudit };
         if (rules.Version == 10) return ProjectParameterTransfer.DefinitionQuery();
         if (rules.Version == 14)
         {
