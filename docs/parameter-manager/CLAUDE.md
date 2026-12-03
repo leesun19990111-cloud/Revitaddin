@@ -1,5 +1,9 @@
 # 독립 매개변수 관리자
 
+## 2026-12-04 · 0.9.4 ND 독립 코드 검색
+
+- Version15의 검색어가 ND이면 문자열 전체의 ND 또는 양옆이 공백·하이픈·밑줄·괄호 등으로 구분된 ND만 집계한다. 문자가 붙어 있는 Standard, IfcWindow, Landscape, Send와 숫자가 붙은 ND01은 제외한다. 대소문자 비교 설정과 다른 검색어의 포함 검색은 유지한다. 기존 ND 룰셋 JSON을 재사용한다.
+
 ## 2026-12-04 · 0.9.3 Revit 연결 위치 고정
 
 - 버전별 App 폴더를 등록하던 독립형 Bridge를 LocalAppData의 SunnyTools/ParameterManager/Revit2026Bridge 경로에 등록한다. 독립형 AddInId 및 Miya-X 등록은 유지한다. 첫 이전 뒤에는 Revit 기본 대화상자에서 사용자가 로드 옵션을 정한다. Revit 신뢰 설정을 직접 쓰지 않는다.

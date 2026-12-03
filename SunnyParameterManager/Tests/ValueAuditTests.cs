@@ -11,9 +11,15 @@ internal static class ValueAuditTests
         const string json = """{"Version":15,"Name":"ND 값 검토","ValueAudit":{"SearchText":"ND","IgnoreCase":true,"IncludeLinks":true}}""";
         var rule = RulePlanner.Parse(json);
         var settings = rule.ValueAudit!;
-        check(settings.Matches("Window") && settings.MatchKind("Window") == "문자열 일부" &&
-              settings.MatchKind(" ND ") == "값 전체" && settings.MatchKind("KAC-ND-ND") == "구분된 값" &&
-              !settings.Matches("공란"), "ND 검토는 전체·구분·단어 속 대소문자 일치를 읽기");
+        check(new[] { "standard", "foundatio", "IfcWindow", "IfcWindw", "landscape", "wind", "damand factor",
+              "Demand factor", "Send", "STANDARD", "ND01", "창호ND", "ND𐐀", "ND\u0301" }.All(value => !settings.Matches(value)),
+              "ND 검토는 단어와 숫자 코드 내부의 ND를 제외");
+        check(new[] { " ND ", "nd", "KAC-ND-도료", "KAC_A_ND", "Standard / ND", "(ND)", "[ND], ND" }.All(settings.Matches) &&
+              settings.MatchKind(" ND ") == "값 전체" && settings.MatchKind("KAC-ND-ND") == "구분된 값",
+              "ND 검토는 독립 값과 하이픈·밑줄·공백·괄호로 나뉜 코드만 포함");
+        check(new ValueAuditProfile { SearchText = "WIN" }.Matches("Window") &&
+              !new ValueAuditProfile { SearchText = "ND", IgnoreCase = false }.Matches("nd"),
+              "다른 검색어의 포함 검색과 기존 대소문자 설정 유지");
         check(QueryPlan.FromRules(rule).ValueAudit == settings && QueryPlan.FromRules(rule).Names.Count == 0,
             "ND 검토는 기존 매개변수 스냅샷을 만들지 않는 전용 조회");
         reject(() => RulePlanner.Parse(json.Replace("\"Version\":15", "\"Version\":14")), "다른 버전의 ND 검토 요청 거부");
@@ -36,7 +42,7 @@ internal static class ValueAuditTests
                 snapshot.Hits = [
                     new("element:1", "유형", "벽", "ND 벽", "1", "name", "유형명", "ND 벽", "구분된 값", "3개 배치"),
                     new("element:1", "유형", "벽", "ND 벽", "1", "id:2", "제작정보", "=ND", "구분된 값", "3개 배치"),
-                    new("element:2", "재료", "재료", "KAC-ND", "2", "name", "재료명", "KAC-ND𐐀", "구분된 값", "")];
+                    new("element:2", "재료", "재료", "KAC-ND", "2", "name", "재료명", "KAC-ND-𐐀", "구분된 값", "")];
             }
             else snapshot.Links = [new(Base("여객 터미널'A"), "여객 터미널'A.rvt")];
             return Task.FromResult(new Response { Success = true, Snapshot = new() { CanonicalPath = path, ValueAudit = snapshot } });
@@ -90,7 +96,7 @@ internal static class ValueAuditTests
             var detail = Xml("xl/worksheets/sheet2.xml");
             check((string?)detail.Descendants(x + "hyperlink").Single().Attribute("location") == "'모델 요약'!A1" &&
                 (string?)Cell(detail,"F5").Attribute("t") == "inlineStr" && Cell(detail,"F5").Value == "=ND" &&
-                Cell(detail,"F6").Value == "KAC-ND𐐀" && (string?)Cell(detail,"F5").Attribute("s") == "7",
+                Cell(detail,"F6").Value == "KAC-ND-𐐀" && (string?)Cell(detail,"F5").Attribute("s") == "7",
                 "상세의 요약 복귀 링크, 원본 문자와 강조 셀 보존");
             var status = Xml("xl/worksheets/sheet5.xml");
             check(status.Descendants(x + "row").Any(row => row.Value.Contains("검사 범위") && row.Value.Contains("일람표 자유 입력 셀")),

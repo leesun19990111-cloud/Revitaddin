@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Text;
+
 namespace SunnyParameterManager.Core;
 
 public sealed class ValueAuditProfile
@@ -12,21 +15,33 @@ public sealed class ValueAuditProfile
             throw new InvalidOperationException("값 검토 검색어를 1~100자로 지정하세요.");
     }
 
-    public bool Matches(string? value) => value?.Contains(SearchText, IgnoreCase
-        ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) == true;
+    private StringComparison Comparison => IgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    public bool Matches(string? value) => value != null && (string.Equals(SearchText, "ND", StringComparison.OrdinalIgnoreCase)
+        ? HasSeparatedMatch(value)
+        : value.Contains(SearchText, Comparison));
 
     public string MatchKind(string value)
     {
-        var comparison = IgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        if (string.Equals(value.Trim(), SearchText, comparison)) return "값 전체";
-        static bool Word(char ch) => char.IsAsciiLetterOrDigit(ch);
-        for (int index = value.IndexOf(SearchText, comparison); index >= 0; index = value.IndexOf(SearchText, index + 1, comparison))
-        {
-            var end = index + SearchText.Length;
-            if ((index == 0 || !Word(value[index - 1])) && (end == value.Length || !Word(value[end])))
-                return "구분된 값";
-        }
-        return "문자열 일부";
+        if (string.Equals(value.Trim(), SearchText, Comparison)) return "값 전체";
+        return HasSeparatedMatch(value) ? "구분된 값" : "문자열 일부";
+    }
+
+    private bool HasSeparatedMatch(string value)
+    {
+        for (int index = value.IndexOf(SearchText, Comparison); index >= 0; index = value.IndexOf(SearchText, index + 1, Comparison))
+            if (!IsWordAt(value, index - 1) && !IsWordAt(value, index + SearchText.Length))
+                return true;
+        return false;
+    }
+
+    private static bool IsWordAt(string value, int index)
+    {
+        if ((uint)index >= (uint)value.Length) return false;
+        if (index > 0 && char.IsSurrogatePair(value, index - 1)) index--;
+        return Rune.TryGetRuneAt(value, index, out var rune) &&
+            (Rune.IsLetterOrDigit(rune) ||
+                Rune.GetUnicodeCategory(rune) is UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark);
     }
 }
 
