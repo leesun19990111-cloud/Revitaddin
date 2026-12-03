@@ -40,6 +40,7 @@ public sealed class ValueAuditSnapshot
     public List<ValueAuditHit> Hits { get; set; } = [];
     public List<ValueAuditLink> Links { get; set; } = [];
     public List<string> Issues { get; set; } = [];
+    public List<string> CoverageNotes { get; set; } = [];
 }
 
 public sealed class ValueAuditModel

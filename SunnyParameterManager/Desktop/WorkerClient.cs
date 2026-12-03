@@ -43,7 +43,8 @@ public sealed class WorkerClient
         var manifest = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "Autodesk", "Revit", "Addins", "2026", WorkerRegistration.ManifestName);
         var application = Path.GetDirectoryName(typeof(WorkerClient).Assembly.Location)!;
-        RequireStandaloneRegistration(manifest, Path.Combine(application, "Bridge", WorkerRegistration.BridgeFile));
+        var bridge = WorkerRegistration.BridgeDirectory(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+        RequireStandaloneRegistration(manifest, Path.Combine(bridge, WorkerRegistration.BridgeFile), Path.Combine(application, "Bridge"));
         _folder = Protocol.SessionFolder(Guid.NewGuid().ToString("N")); Directory.CreateDirectory(_folder);
         _token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         var start = new ProcessStartInfo(revitExe) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(revitExe)!, WindowStyle = ProcessWindowStyle.Minimized };
@@ -81,7 +82,7 @@ public sealed class WorkerClient
         }
     }
 
-    internal static void RequireStandaloneRegistration(string manifest, string assembly)
+    internal static void RequireStandaloneRegistration(string manifest, string assembly, string? packageDirectory = null)
     {
         const string message = "이 Sunny 버전의 독립형 연결 모듈이 등록되지 않았습니다. 함께 제공된 SunnyTools_Install.exe를 실행하세요.";
         if (!File.Exists(manifest) || !File.Exists(assembly) ||
@@ -95,6 +96,18 @@ public sealed class WorkerClient
                 !Path.IsPathFullyQualified(registeredAssembly ?? "") ||
                 !string.Equals(Path.GetFullPath(registeredAssembly!), Path.GetFullPath(assembly), StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException(message);
+            if (packageDirectory != null)
+            {
+                // 이전 앱 바로가기와 새 연결 모듈이 섞이지 않도록 Revit 시작 전에 패키지와 대조한다.
+                var installedDirectory = Path.GetDirectoryName(assembly)!;
+                foreach (var name in new[] { WorkerRegistration.CoreFile, WorkerRegistration.BridgeFile })
+                {
+                    using var installed = File.OpenRead(Path.Combine(installedDirectory, name));
+                    using var packaged = File.OpenRead(Path.Combine(packageDirectory, name));
+                    if (!SHA256.HashData(installed).SequenceEqual(SHA256.HashData(packaged)))
+                        throw new InvalidOperationException(message);
+                }
+            }
         }
         catch (Exception ex) when (ex is System.Xml.XmlException or IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -169,7 +182,15 @@ public sealed class WorkerClient
                     if (request.Operation == "종료") Connected = false;
                     return result;
                 }
-                if (_process.HasExited) throw new InvalidOperationException("작업용 Revit이 종료되었습니다. 특히 저장/동기화 중이었다면 반영 여부를 확인해야 합니다. 자동 재실행하지 않습니다.");
+                if (_process.HasExited)
+                {
+                    if (request.Query?.ValueAudit != null)
+                    {
+                        var last = TryReadProgress(Path.Combine(_folder, request.Id + ".progress.json"), request.Id)?.Stage;
+                        throw new InvalidOperationException($"값 검토 중 작업용 Revit이 종료됐습니다. 마지막 단계: {last ?? "응답 대기"}. 이 모델은 조회 불가로 기록합니다.");
+                    }
+                    throw new InvalidOperationException("작업용 Revit이 종료되었습니다. 특히 저장/동기화 중이었다면 반영 여부를 확인해야 합니다. 자동 재실행하지 않습니다.");
+                }
                 var error = Path.Combine(_folder, "worker-error.json");
                 if (!recoveryExit && File.Exists(error)) throw new InvalidOperationException(Protocol.Read<Response>(error).Message);
                 var progressPath = Path.Combine(_folder, request.Id + ".progress.json");
@@ -189,7 +210,8 @@ public sealed class WorkerClient
             NeedsAttention = true; CanRestartForRead = restart;
             _attentionRequest ??= request;
             _attentionDetail = ex.Message;
-            if (restart) return new Response { Id = request.Id, RequiresAttention = true, CanRestartForRead = true, Message = "조회 중 작업용 Revit이 종료되었습니다. " + ex.Message };
+            if (restart) return new Response { Id = request.Id, RequiresAttention = true, CanRestartForRead = true,
+                Message = request.Query?.ValueAudit != null ? ex.Message : "조회 중 작업용 Revit이 종료되었습니다. " + ex.Message };
             throw;
         }
         finally { _sending = false; }

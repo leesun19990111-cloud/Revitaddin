@@ -30,6 +30,7 @@ internal static class ValueAuditTests
             var snapshot = new ValueAuditSnapshot();
             if (path == Base("여객 터미널'A"))
             {
+                snapshot.CoverageNotes = ["일람표 자유 입력 셀은 이 조회 범위 밖입니다."];
                 snapshot.Links = [new(Base("주차동"), "주차동.rvt"), new(Base("주차동"), "주차동.rvt"),
                     new(Base("별관"), "별관.rvt")];
                 snapshot.Hits = [
@@ -50,6 +51,15 @@ internal static class ValueAuditTests
         var stopped = ValueAuditBatch.Run([Base("여객 터미널'A")], _ => throw new Exception("조회하면 안 됨"),
             (_, _) => { }, () => true, _ => Task.FromResult(false)).GetAwaiter().GetResult();
         check(stopped.Single().Status == "미조회", "중지한 모델은 미조회로 집계");
+        int restarted = 0, crashed = 0;
+        var afterCrash = ValueAuditBatch.Run([Base("강제종료"), Base("다음")],
+            path => path == Base("강제종료")
+                ? Task.FromResult(new Response { RequiresAttention = true, CanRestartForRead = true, Message = "일람표 읽기 중 종료" })
+                : Task.FromResult(new Response { Success = true, Snapshot = new() { CanonicalPath = path, ValueAudit = new() } }),
+            (_, model) => { if (model.Status == "조회 불가") crashed++; }, () => false,
+            _ => { restarted++; return Task.FromResult(true); }).GetAwaiter().GetResult();
+        check(restarted == 1 && crashed == 1 && afterCrash[0].HitCount == null && afterCrash[1].HitCount == 0,
+            "강제종료 모델의 0건 오인·자동 재시도 방지, 승인 연결 후 다음 모델만 조회");
         var aliasModels = ValueAuditBatch.Run([Base("로컬"), Base("중앙")],
             path => Task.FromResult(new Response { Success = true, Snapshot = new() { CentralPath = Base("중앙"),
                 CanonicalPath = Base("중앙"), ValueAudit = new() } }), (_, _) => { }, () => false,
@@ -82,6 +92,9 @@ internal static class ValueAuditTests
                 (string?)Cell(detail,"F5").Attribute("t") == "inlineStr" && Cell(detail,"F5").Value == "=ND" &&
                 Cell(detail,"F6").Value == "KAC-ND𐐀" && (string?)Cell(detail,"F5").Attribute("s") == "7",
                 "상세의 요약 복귀 링크, 원본 문자와 강조 셀 보존");
+            var status = Xml("xl/worksheets/sheet5.xml");
+            check(status.Descendants(x + "row").Any(row => row.Value.Contains("검사 범위") && row.Value.Contains("일람표 자유 입력 셀")),
+                "조회 완료 상태와 별도로 의도적으로 제한한 일람표 검사 범위 기록");
             var export = Environment.GetEnvironmentVariable("SUNNY_VALUE_AUDIT_TEST_BOOK");
             if (!string.IsNullOrWhiteSpace(export)) File.Copy(path, export, false);
         }

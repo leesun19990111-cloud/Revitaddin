@@ -13,13 +13,18 @@ internal static class Program
     static void CheckSeparateRegistration(string folder)
     {
         var addins = Path.Combine(folder, "Addins");
-        var target = Path.Combine(folder, "App-새버전");
-        var bridge = Path.Combine(target, "Bridge");
+        var bridge = WorkerRegistration.BridgeDirectory(folder);
+        var product = Path.GetDirectoryName(bridge)!;
         Directory.CreateDirectory(addins);
-        Directory.CreateDirectory(bridge);
         var assembly = Path.Combine(bridge, WorkerRegistration.BridgeFile);
-        File.WriteAllText(assembly, "");
-        File.WriteAllText(Path.Combine(bridge, WorkerRegistration.CoreFile), "");
+        string[] payload = ["Bridge/" + WorkerRegistration.BridgeFile, "Bridge/" + WorkerRegistration.CoreFile];
+        string CreateApp(string version)
+        {
+            var target = Path.Combine(product, "App-" + version);
+            Directory.CreateDirectory(Path.Combine(target, "Bridge"));
+            foreach (var relative in payload) File.WriteAllText(Path.Combine(target, relative), version);
+            return target;
+        }
         var legacy = Path.Combine(addins, "SunnyParameterManager.addin");
         var standalone = Path.Combine(addins, WorkerRegistration.ManifestName);
 
@@ -28,25 +33,37 @@ internal static class Program
 
         var miya = Registration("a94605fe-c18d-4ecc-a3f1-d419ee0a58c2", "MIYAX");
         File.WriteAllText(legacy, miya);
-        ParameterManagerInstaller.RegisterWorker(addins, target);
-        WorkerClient.RequireStandaloneRegistration(standalone, assembly);
+        var first = CreateApp("검증1");
+        ParameterManagerInstaller.InstallWorker(addins, first, bridge, payload);
+        WorkerClient.RequireStandaloneRegistration(standalone, assembly, Path.Combine(first, "Bridge"));
         Check(File.ReadAllText(legacy) == miya, "Miya-X 등록을 보존하고 독립형 등록 추가");
+        var registration = File.ReadAllText(standalone);
 
         var old = Registration("09CCEBFA-3B16-45F2-8E64-4BFAE9D5315A", "Sunny");
         File.WriteAllText(legacy, old);
-        ParameterManagerInstaller.RegisterWorker(addins, target);
-        Check(!File.Exists(legacy) && File.ReadAllText(Path.Combine(target, "PreviousLegacyManifest.backup")) == old,
+        var second = CreateApp("검증2");
+        ParameterManagerInstaller.InstallWorker(addins, second, bridge, payload);
+        WorkerClient.RequireStandaloneRegistration(standalone, assembly, Path.Combine(second, "Bridge"));
+        Check(File.ReadAllText(standalone) == registration && File.ReadAllText(assembly) == "검증2" &&
+            File.ReadAllText(Path.Combine(second, "PreviousBridge", WorkerRegistration.BridgeFile)) == "검증1",
+            "업데이트 후 연결 경로와 ID 고정·검증된 파일 갱신 및 이전 파일 보존");
+        Check(!File.Exists(legacy) && File.ReadAllText(Path.Combine(second, "PreviousLegacyManifest.backup")) == old,
             "기존 독립형 등록만 백업으로 이관");
 
-        File.WriteAllText(standalone, miya);
         bool rejected = false;
+        try { WorkerClient.RequireStandaloneRegistration(standalone, assembly, Path.Combine(first, "Bridge")); }
+        catch (InvalidOperationException) { rejected = true; }
+        Check(rejected, "이전 앱과 새 고정 연결 파일을 혼용하면 Revit 실행 전에 차단");
+        File.WriteAllText(standalone, miya);
+        rejected = false;
         try { WorkerClient.RequireStandaloneRegistration(standalone, assembly); }
         catch (InvalidOperationException) { rejected = true; }
         Check(rejected, "잘못 등록된 모듈은 Revit 실행 전에 차단");
         rejected = false;
-        try { ParameterManagerInstaller.RegisterWorker(addins, target); }
+        try { ParameterManagerInstaller.InstallWorker(addins, CreateApp("검증3"), bridge, payload); }
         catch (InvalidOperationException) { rejected = true; }
-        Check(rejected && File.ReadAllText(standalone) == miya, "독립형 등록 이름을 다른 애드인이 사용하는 경우 보존");
+        Check(rejected && File.ReadAllText(standalone) == miya && File.ReadAllText(assembly) == "검증2",
+            "독립형 등록 이름 충돌 시 기존 등록과 고정 모듈 보존");
     }
 
     public static int Main()

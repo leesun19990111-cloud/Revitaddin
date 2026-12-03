@@ -159,7 +159,7 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
                 {
                     Step("이름·속성·주석·링크 검사");
                     metadata.Query = req.Query;
-                    metadata.ValueAudit = ValueAuditReader.Read(doc, source, auditQuery);
+                    metadata.ValueAudit = ValueAuditReader.Read(doc, source, auditQuery, Step);
                 }
                 else
                 {

@@ -13,6 +13,9 @@ public static class WorkerRegistration
     public const string SessionVariable = "SUNNY_STANDALONE_PARAMETER_SESSION";
     public const string TokenVariable = "SUNNY_STANDALONE_PARAMETER_TOKEN";
 
+    public static string BridgeDirectory(string localApplicationData) =>
+        Path.Combine(localApplicationData, "SunnyTools", "ParameterManager", "Revit2026Bridge");
+
     public static bool IsOwned(XDocument document, string id)
     {
         var entries = document.Root?.Elements().ToArray();

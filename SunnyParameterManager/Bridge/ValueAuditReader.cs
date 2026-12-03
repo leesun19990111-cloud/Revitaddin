@@ -1,6 +1,5 @@
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Architecture;
-using Autodesk.Revit.DB.Visual;
 using SunnyParameterManager.Core;
 using System.Globalization;
 
@@ -15,11 +14,16 @@ internal static class ValueAuditReader
         return ModelEngine.Canonical(info.CentralPath);
     }
 
-    internal static ValueAuditSnapshot Read(Document doc, string source, ValueAuditProfile profile)
+    internal static ValueAuditSnapshot Read(Document doc, string source, ValueAuditProfile profile, Action<string> step)
     {
         var result = new ValueAuditSnapshot();
         var occurrences = new Dictionary<string, (int Count, string First)>(StringComparer.Ordinal);
         var typeUses = new Dictionary<long, int>();
+        var textType = SpecTypeId.String.Text;
+        var multilineType = SpecTypeId.String.MultilineText;
+        var urlType = SpecTypeId.String.Url;
+        bool foundSchedule = false;
+        bool foundAppearance = false;
         void Attempt(string stage, Action action)
         {
             try { action(); }
@@ -33,6 +37,7 @@ internal static class ValueAuditReader
 
         foreach (var isType in new[] { true, false })
         {
+            step(isType ? "유형 이름·저장된 문자값 조회" : "요소·뷰·일람표의 저장된 문자값 조회");
             using var collector = new FilteredElementCollector(doc);
             foreach (var element in isType ? collector.WhereElementIsElementType() : collector.WhereElementIsNotElementType())
                 Attempt("요소 속성 읽기", () => ReadElement(element));
@@ -40,6 +45,7 @@ internal static class ValueAuditReader
 
         if (doc.IsWorkshared)
         {
+            step("작업세트 이름 조회");
             Attempt("사용자 작업세트", () =>
             {
                 using var sets = new FilteredWorksetCollector(doc);
@@ -54,6 +60,7 @@ internal static class ValueAuditReader
             });
         }
 
+        step("패밀리·유형 배치 수 집계");
         var knownFamilyUsage = new Dictionary<long, int>();
         if (result.Hits.Any(h => h.Kind == "패밀리"))
             Attempt("패밀리 배치 수", () =>
@@ -74,7 +81,15 @@ internal static class ValueAuditReader
         }
 
         if (profile.IncludeLinks)
+        {
+            step("저장된 RVT 링크 경로 조회");
             Attempt("연결된 모델 목록", () => ReadLinks(doc, source, result.Links, Attempt));
+        }
+        result.CoverageNotes.Add("객체 이름과 Revit에 표시되는 문자형 매개변수를 검사했습니다. 내부 숨김 매개변수와 숫자 서식에서 생성된 표시 문자는 범위 밖입니다.");
+        if (foundSchedule)
+            result.CoverageNotes.Add("일람표는 이름과 열 머리글을 검사했습니다. 표의 자유 입력 셀·계산 결과는 이 조회 범위 밖입니다.");
+        if (foundAppearance)
+            result.CoverageNotes.Add("재료는 이름과 저장된 문자 속성을 검사했습니다. 렌더링 엔진이 여는 모양 라이브러리 내부 값은 이 조회 범위 밖입니다.");
         foreach (var (stage, failure) in occurrences)
             result.Issues.Add($"{stage} 중 {failure.Count:N0}건 확인 실패. 첫 사유: {failure.First}");
         return result;
@@ -112,16 +127,24 @@ internal static class ValueAuditReader
             if (element is ModelText modelText) Add("text", "본문", modelText.Text);
             if (element is GlobalParameter global && global.GetValue() is StringParameterValue text)
                 Add("global", "전역 매개변수 값", text.Value);
-            if (element is AppearanceAssetElement appearance)
-                Attempt("재료 모양 속성 읽기", () => ReadAsset(appearance.GetRenderingAsset(), "asset", Add));
+            // 렌더링 자산을 요청하면 그래픽과 외부 텍스처 초기화가 발생할 수 있다. 모델의 이름·문자 매개변수만 사용한다.
+            if (element is AppearanceAssetElement) foundAppearance = true;
             if (element is ViewSchedule schedule)
-                Attempt("일람표 제목·머리글 읽기", () => ReadSchedule(schedule, Add));
+            {
+                foundSchedule = true;
+                Attempt("일람표 열 머리글 읽기", () => ReadScheduleHeadings(schedule, Add));
+            }
 
-            foreach (Parameter parameter in element.Parameters)
+            // 전체 매개변수 집합의 일부 내부 항목에서 StorageType 호출 중 네이티브 접근 위반이 발생했다.
+            // Revit이 노출한 목록에서 정의가 문자형인 값만 읽는다.
+            foreach (var parameter in element.GetOrderedParameters())
                 Attempt("매개변수 값 읽기", () =>
                 {
-                    if (!parameter.HasValue || parameter.StorageType is StorageType.ElementId or StorageType.None) return;
-                    var value = parameter.StorageType == StorageType.String ? parameter.AsString() : parameter.AsValueString();
+                    var definition = parameter.Definition;
+                    if (definition == null) return;
+                    using var dataType = definition.GetDataType();
+                    if (dataType != textType && dataType != multilineType && dataType != urlType) return;
+                    var value = parameter.AsString();
                     if (!profile.Matches(value)) return;
                     var builtin = parameter.Id.Value;
                     // 기본 이름·주석 본문은 독립 필드에서도 노출되므로 실제 저장 항목당 한 번 기록한다.
@@ -134,7 +157,7 @@ internal static class ValueAuditReader
                         (long)BuiltInParameter.VIEW_NAME or (long)BuiltInParameter.SHEET_NAME) return;
                     if (builtin == (long)BuiltInParameter.TEXT_TEXT && element is TextNote or ModelText) return;
                     var key = parameter.IsShared ? "guid:" + parameter.GUID : "id:" + builtin.ToString(CultureInfo.InvariantCulture);
-                    Add(key, parameter.Definition.Name, value);
+                    Add(key, definition.Name, value);
                 });
 
             void Add(string key, string field, string? value)
@@ -157,37 +180,15 @@ internal static class ValueAuditReader
         }
     }
 
-    private static void ReadSchedule(ViewSchedule schedule, Action<string, string, string?> add)
+    private static void ReadScheduleHeadings(ViewSchedule schedule, Action<string, string, string?> add)
     {
         if (schedule.IsTemplate) return;
+        // 일람표 셀 API는 제목 영역만 요청해도 연결 요소를 포함한 전체 일람표의 표시 캐시를 만들 수 있다.
+        // 이 검사는 필드 정의에 저장된 머리글만 직접 읽는다.
         var definition = schedule.Definition;
         foreach (var fieldId in definition.GetFieldOrder())
         {
-            var field = definition.GetField(fieldId);
-            var heading = field.ColumnHeading;
-            if (!string.Equals(heading, field.GetName(), StringComparison.Ordinal))
-                add("schedule-field:" + fieldId.IntegerValue, "사용자 열 머리글", heading);
-        }
-        using var header = schedule.GetTableData().GetSectionData(SectionType.Header);
-        for (int row = header.FirstRowNumber; row <= header.LastRowNumber; row++)
-        for (int column = header.FirstColumnNumber; column <= header.LastColumnNumber; column++)
-        {
-            var cell = header.GetMergedCell(row, column);
-            if (cell != null && (row != cell.Top || column != cell.Left)) continue;
-            var text = header.GetCellText(row, column);
-            if (!string.Equals(text, schedule.Name, StringComparison.Ordinal))
-                add($"schedule-header:{row}:{column}", $"제목 영역 ({row + 1}, {column + 1})", text);
-        }
-    }
-
-    private static void ReadAsset(Asset asset, string key, Action<string, string, string?> add)
-    {
-        for (int i = 0; i < asset.Size; i++)
-        {
-            var property = asset[i];
-            if (property is AssetPropertyString text) add($"{key}:{i}", $"재료 모양 · {property.Name}", text.Value);
-            for (int j = 0; j < property.NumberOfConnectedProperties; j++)
-                if (property.GetConnectedProperty(j) is Asset connected) ReadAsset(connected, $"{key}:{i}:{j}", add);
+            add("schedule-field:" + fieldId.IntegerValue, "열 머리글", definition.GetField(fieldId).ColumnHeading);
         }
     }
 

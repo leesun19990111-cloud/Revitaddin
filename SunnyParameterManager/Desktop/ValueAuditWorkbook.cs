@@ -59,7 +59,8 @@ public static class ValueAuditWorkbook
                 using var writer = Start(zip, i + 2, [19, 22, 42, 18, 27, 61, 21, 34, 34], 3);
                 Row(writer, 1, ["← 모델 요약", d.Model.Name], link: true);
                 Row(writer, 2, [d.Model.Status, d.Model.Issue.Length > 0 ? d.Model.Issue : d.Model.Data?.Issues.FirstOrDefault() ??
-                    (d.Count == 0 ? "조회 범위에서 일치하는 값 없음" : $"객체 {d.Model.ObjectCount:N0}개 · 발견 {d.Model.HitCount:N0}건")], wrap: 1);
+                    (d.Count == 0 ? "조회 범위에서 일치하는 값 없음" : $"객체 {d.Model.ObjectCount:N0}개 · 발견 {d.Model.HitCount:N0}건"),
+                    "조회 범위는 ‘조회 상태’ 시트에서 확인"], wrap: 1);
                 Row(writer, 3, ["구분", "카테고리", "객체명 · 상위 대상", "요소 ID", "발견 항목", "원본 값",
                     "일치 구분", "위치 · 사용", "항목 식별자"], header: true);
                 for (int j = 0; j < d.Count; j++)
@@ -81,6 +82,9 @@ public static class ValueAuditWorkbook
                          "프로젝트 RVT에서 읽을 수 있는 이름·값 검사"];
                     foreach (var issue in issues)
                         Row(writer, ++number, [m.Name, m.Connection, m.Status, issue], problem: m.Status == "완료" ? -1 : 2, wrap: 3);
+                    if (m.Data != null)
+                        foreach (var note in m.Data.CoverageNotes)
+                            Row(writer, ++number, [m.Name, m.Connection, "검사 범위", note], wrap: 3);
                 }
                 End(writer, $"A2:D{number}", [("A1", Summary, "A1")]);
             }
