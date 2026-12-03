@@ -36,6 +36,23 @@ internal static class KacRuleTests
         check(Plan(Rows("KAC-S-CL1210")).Edits.Count == 6, "유형명 코드로 끝나는 경우");
         check(Plan(Rows("KAC-A-FA1100_차양")).Edits.Any(e => e.Value == "IfcShadingDevice") && Plan(Rows("KAC-A-FA2100_사인")).Edits.Any(e => e.Value == "IfcFurniture"), "FA 숫자 분류별 IFC 구분");
         check(Plan(Rows("KAC-A-CL9999_미등록")).Edits.Count == 4, "미등록 세부코드는 분류값 유지");
+        var nearest = File();
+        nearest.Kac!.UseNearestClassification = true;
+        nearest.Kac.Classification.AddRange([
+            new() { Code = "CL1220", Kbims = "E22", Procurement = "AEA122", KbimsSource = "시트!I120", ProcurementSource = "시트!H120" },
+            new() { Code = "CL1214", Kbims = "E20" },
+            new() { Code = "WA1215", Kbims = "E24", Procurement = "AD" },
+            new() { Code = "SI0000" }]);
+        var nearestFile = RulePlanner.Parse(JsonSerializer.Serialize(nearest));
+        var nearestPlan = Plan(Rows("KAC-S-CL1215_미등록"), nearestFile);
+        check(nearestPlan.Edits.Single(e => e.Field == "KBIMS-부위코드").Reason.Contains("최근접 CL1210") &&
+            nearestPlan.Edits.Single(e => e.Field == "조달청표준공사코드").Value == "AEA110", "동일 분류 최근접·숫자 동률 시 작은 완전 행과 출처");
+        check(Plan(Rows("KAC-S-CL1219"), nearestFile).Edits.Single(e => e.Field == "조달청표준공사코드").Value == "AEA122",
+            "미등록 코드는 더 가까운 위 또는 아래 숫자 사용");
+        check(Plan(Rows("KAC-S-CL1214"), nearestFile).Edits.All(e => e.Field != "조달청표준공사코드"),
+            "등록 코드의 원본 상속 값은 룰셋에 저장하며 최근접의 미등록 분기를 사용하지 않음");
+        check(Plan(Rows("KAC-A-SI9999"), nearestFile).Edits.All(e => e.Field is not ("조달청표준공사코드" or "KBIMS-부위코드")),
+            "동일 접두어에 확정값이 없으면 다른 분류에서 차용하지 않음");
         rows = Rows(); rows[0].OuterMaterial!.Reason = "다중 재료 외측 불명";
         plan = Plan(rows); check(plan.Edits.Count == 5 && plan.Notes.Any(n => n.Contains("다중 재료")), "외측 불명 기존 재료명 유지와 안내");
         rows = Rows(); rows.ForEach(r => r.OuterMaterial = null);

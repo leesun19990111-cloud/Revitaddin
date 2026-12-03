@@ -1,5 +1,9 @@
 # 독립 매개변수 관리자
 
+## 2026-12-03 · 0.8.9 KAC 코드 최근접 매핑
+
+- Version2 Kac.UseNearestClassification이 켜진 룰셋의 미등록 코드는 영문 접두어가 같은 행 중 두 기준값이 있는 코드를 사용한다. 네 자리 차이의 절댓값이 작을수록 우선하며 동률이면 작은 코드를 사용한다. 검토에 기준 유형 코드와 원본 셀을 표시한다. 등록 코드 행의 빈값 상속은 사용자 엑셀을 읽어 룰셋 데이터로 확정한다. 업무용 엑셀과 룰셋은 Git과 배포 ZIP에서 제외한다.
+
 ## 2026-12-02 · 0.8.8 Miya-X 동시 설치
 
 - 독립형과 Miya-X가 동일한 SunnyParameterManager.addin을 써 독립형의 Revit은 실행되지만 응답이 오지 않았다. 독립형은 SunnyParameterManager.Standalone.addin, 자체 AddInId, 고유 Bridge·Core 어셈블리 이름과 세션 환경변수로 분리한다. 연결 전 현재 설치판의 모듈 경로를 확인하고, 잘못된 등록이면 Revit을 실행하기 전에 설치를 안내한다.

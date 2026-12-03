@@ -11,6 +11,8 @@ public sealed class KacRuleProfile
     public string MaterialPolicy { get; set; } = "";
     public string UnresolvedPolicy { get; set; } = "";
     public List<KacClassification> Classification { get; set; } = [];
+    // 원본에 없는 코드에만 같은 접두어에서 두 코드가 모두 있는 가장 가까운 행을 사용한다.
+    public bool UseNearestClassification { get; set; }
     public List<KacIfcMapping> Ifc { get; set; } = [];
     public List<string> Sources { get; set; } = [];
     // 명시한 항목만 실제 소속 유형 기준으로 배치 요소에도 입력한다. 기본은 기존 유형 전용.
@@ -175,7 +177,30 @@ public static class KacRulePlanner
         var profile = file.Kac!;
         var plan = new RulePlan();
         if (profile.ReportUnfilled) plan.KacBlankReports.Add(profile, []);
-        var classifications = profile.Classification.ToDictionary(x => x.Code);
+        var classifications = profile.Classification.ToDictionary(x => x.Code, StringComparer.Ordinal);
+        var classificationByPrefix = profile.UseNearestClassification
+            ? profile.Classification.Where(r => !string.IsNullOrWhiteSpace(r.Kbims) && !string.IsNullOrWhiteSpace(r.Procurement))
+                .ToLookup(r => r.Code[..2], StringComparer.Ordinal)
+            : null;
+        var nearestByCode = new Dictionary<string, KacClassification?>(StringComparer.Ordinal);
+
+        static int CodeNumber(string code) => int.Parse(code.AsSpan(2), System.Globalization.CultureInfo.InvariantCulture);
+
+        KacClassification? ResolveClassification(string code)
+        {
+            if (classifications.TryGetValue(code, out var exact)) return exact;
+            if (classificationByPrefix == null) return null;
+            if (nearestByCode.TryGetValue(code, out var cached)) return cached;
+            var number = CodeNumber(code);
+            // 숫자 차이가 같다면 작은 코드가 먼저다. 두 값은 같은 기준 유형에서 찾는다.
+            var nearest = classificationByPrefix[code[..2]].MinBy(r =>
+            {
+                var candidate = CodeNumber(r.Code);
+                return (Math.Abs(candidate - number), candidate);
+            });
+            nearestByCode.Add(code, nearest);
+            return nearest;
+        }
         var ifcs = profile.Ifc.OrderByDescending(x => x.Prefix.Length).ToList();
         var pendingByKey = pending.ToDictionary(e => e.Original.Key);
         var notes = new List<string>();
@@ -273,11 +298,17 @@ public static class KacRulePlanner
             var ifc = ifcs.FirstOrDefault(x => code.StartsWith(x.Prefix, StringComparison.Ordinal));
             Assign("다음으로 IFC로 내보내기", ifc?.Value, ifc?.Source ?? "IFC 매핑 없음");
             Assign("제작정보", profile.ManufacturerInfo, "고정값");
-            var classification = classifications.GetValueOrDefault(code);
-            string ClassificationBasis(string field, string? value, string? sourceCell) =>
-                classification == null ? $"분류표에 유형 코드 {code}가 없습니다." :
-                string.IsNullOrWhiteSpace(value) ? $"분류표의 {code} 행에 {field} 값이 없습니다. {sourceCell}".TrimEnd() :
-                string.IsNullOrWhiteSpace(sourceCell) ? $"분류표 {code} · {field}" : sourceCell;
+            var classification = ResolveClassification(code);
+            string ClassificationBasis(string field, string? value, string? sourceCell)
+            {
+                if (classification == null)
+                    return classificationByPrefix == null ? $"분류표에 유형 코드 {code}가 없습니다." :
+                        $"분류표에 유형 코드 {code} 및 두 기준값이 있는 같은 {code[..2]} 분류 행이 없습니다.";
+                if (string.IsNullOrWhiteSpace(value))
+                    return $"분류표의 {code} 행에 {field} 값이 없습니다. {sourceCell}".TrimEnd();
+                var cell = string.IsNullOrWhiteSpace(sourceCell) ? $"분류표 {classification.Code} · {field}" : sourceCell;
+                return classification.Code == code ? cell : $"미등록 {code} → 최근접 {classification.Code} · {cell}";
+            }
             Assign("KBIMS-부위코드", classification?.Kbims, ClassificationBasis("KBIMS", classification?.Kbims, classification?.KbimsSource));
             Assign("조달청표준공사코드", classification?.Procurement, ClassificationBasis("조달청", classification?.Procurement, classification?.ProcurementSource));
             var material = source.OuterMaterial;
