@@ -1,5 +1,8 @@
 using SunnyParameterManager.Core;
+using SunnyParameterManager.Desktop;
 using System.IO;
+using System.IO.Compression;
+using System.Xml.Linq;
 
 internal static class RoomFinishTests
 {
@@ -83,6 +86,7 @@ internal static class RoomFinishTests
         var derived = Room(model, "회의실", "3F").Append(Field(model, false, "실번호", "302"));
         check(FinishEdits(rule, derived).Any(e => e.Value == "도장2" && e.RoomFinishSources!.Any(s => s.Name == "실번호")),
             "실번호가 마감값을 결정했을 때는 변경 전후 검증을 유지");
+        CheckMissing(rule.RoomUse!.Finish!, model, other, check);
 
         var localPath = Environment.GetEnvironmentVariable("SUNNY_ROOM_FINISH_RULE");
         if (!string.IsNullOrWhiteSpace(localPath))
@@ -109,6 +113,52 @@ internal static class RoomFinishTests
 
     private static List<ValueEdit> FinishEdits(RuleSet rule, IEnumerable<ParameterRow> rows) =>
         RulePlanner.Plan(rule, rows, [], false).Edits.Where(e => e.RoomFinishSources != null).ToList();
+
+    private static void CheckMissing(RoomFinishProfile profile, string model, string other, Action<bool, string> check)
+    {
+        var snapshot = new ModelSnapshot { Path = model, RoomIdentityVersion = 3 };
+        Add("toilet1", Room(model, "화장실(여)", "1F", existing: "기존 마감 있음"));
+        Add("toilet2", Room(model, "Toilet", "GL+6300_지상2층"));
+        Add("mech", Room(model, "Mechanical Room", "1F"));
+        Add("meeting", Room(model, "회의실", "3F"));
+        Add("store", Room(model, "창고", "1F", "113"));
+        Add("unplaced", Room(model, "창고", "B1층", unplaced: true));
+        Add("blank", Room(model, "", "1F"));
+        var models = RoomFinishMissingReview.Inspect(profile, [snapshot, new() { Path = other, RoomIdentityVersion = 3 }]);
+        var report = models[0];
+        check(report.Missing.All(r => r.Name is not ("화장실(남, 여)" or "회의실")) &&
+            report.UnnamedRooms == 1, "역검토에서 화장실 동의어, 기존 마감과 값 충돌이 있는 실제 룸을 미확인 목록에서 제외");
+        check(report.Missing.Single(r => r.Row == 6).Reason == "다른 층에만 있음" &&
+            report.Missing.Single(r => r.Row == 9).Reason == "층 확인 필요" &&
+            report.Missing.Any(r => r.Row == 11) && models[1].SourceRows == 0, "다른 층과 층 근거 부족, 미배치 룸, 마감표가 없는 모델 구분");
+
+        var folder = Path.Combine(Path.GetTempPath(), "sunny-room-finish-missing-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var rulePath = Path.Combine(folder, "fixture.sunnyrules.json");
+            File.WriteAllText(rulePath, "{}");
+            var first = RoomFinishMissingWorkbook.SaveForRule(rulePath, models)!;
+            var bytes = File.ReadAllBytes(first);
+            var second = RoomFinishMissingWorkbook.SaveForRule(rulePath, models);
+            check(second != first && bytes.SequenceEqual(File.ReadAllBytes(first)), "마감표 역검토 엑셀 재실행 시 원본 보존");
+            using var zip = ZipFile.OpenRead(first);
+            using var summary = zip.GetEntry("xl/worksheets/sheet1.xml")!.Open();
+            using var details = zip.GetEntry("xl/worksheets/sheet2.xml")!.Open();
+            var body = XDocument.Load(details);
+            check(XDocument.Load(summary).Root!.Value.Contains("연결된 마감표 시트 없음") &&
+                body.Root!.Value.Contains("Mechanical Room [1F]") && body.Root.Value.Contains("도면 실번호"),
+                "요약과 모델 상세의 원본 행, 관련 모델 층 및 대조 범위를 XLSX에 기록");
+            check(RoomFinishMissingWorkbook.SaveForRule(rulePath, []) == null, "미확인 항목이 없을 때 파일 생성 생략");
+        }
+        finally { Directory.Delete(folder, true); }
+
+        void Add(string id, ParameterRow[] rows)
+        {
+            foreach (var row in rows) row.OwnerId = id;
+            snapshot.Rows.AddRange(rows);
+        }
+    }
 
     private static RoomFinishRow Row(int row, string floor, string name, string value, string number = "") => new()
         { Row = row, Floor = floor, Number = number, Name = name, Values = [value, "", "벽 도장", "텍스"] };

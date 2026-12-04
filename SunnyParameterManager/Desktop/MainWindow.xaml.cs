@@ -621,6 +621,8 @@ public partial class MainWindow : Window
         foreach (var file in files) QueryPlan.RequireCoverage(snapshots, file);
         var rows = snapshots.SelectMany(m => m.Owners.Concat(m.Rows)).ToList();
         var plan = RuleBatch.Plan(files, rows, _edits.Values, _sample);
+        foreach (var rule in _additionalRules.Prepend(new RuleSelection(_loadedRules, _loadedRulePath)))
+            AddRoomFinishMissingReport(plan, rule.File, rule.Path, snapshots);
         var review = _additionalRules.SingleOrDefault(r => r.File.RoomReview);
         if (review != null)
         {
@@ -645,6 +647,19 @@ public partial class MainWindow : Window
 
     private IEnumerable<RuleSelection> KacReportRules() => _loadedRules == null ? [] :
         _additionalRules.Prepend(new RuleSelection(_loadedRules, _loadedRulePath)).Where(r => r.File.Kac?.ReportUnfilled == true);
+
+    private static void AddRoomFinishMissingReport(RulePlan plan, RuleSet file, string? rulePath,
+        IEnumerable<ModelSnapshot> snapshots)
+    {
+        if (file.RoomUse?.Finish is not { } finish) return;
+        var reviews = RoomFinishMissingReview.Inspect(finish, snapshots);
+        var path = RoomFinishMissingWorkbook.SaveForRule(rulePath, reviews);
+        var checkedModels = reviews.Count(m => m.Status is "대조 완료" or "배치 룸 없음");
+        if (path != null)
+            plan.Notes.Insert(0, $"마감표 실명 대조 · {checkedModels:N0}개 모델 · 확인할 행 {reviews.Sum(m => m.Missing.Count):N0}건 · 엑셀: {path}");
+        else if (checkedModels > 0)
+            plan.Notes.Insert(0, $"마감표 실명 대조 · {checkedModels:N0}개 모델 · 미확인 행 0건.");
+    }
 
     private void PrepareKacBlankReports(RulePlan plan)
     {
@@ -838,6 +853,7 @@ public partial class MainWindow : Window
         var available = _models.SelectMany(m => m.Snapshot!.Owners.Concat(m.Snapshot.Rows));
         // 속성규격(버전5)은 값이 아니라 모델별 매개변수 정의 목록으로 평가한다.
         RulePlan plan = file.Version == 5 ? SpecRulePlanner.Plan(file, _models.Select(m => m.Snapshot!), _edits.Values) : RulePlanner.Plan(file, available, _edits.Values, _sample);
+        AddRoomFinishMissingReport(plan, file, _loadedRulePath, _models.Select(m => m.Snapshot!));
         string? guardhouseReport = null;
         if (file.GuardhouseRooms)
         {

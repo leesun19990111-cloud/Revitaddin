@@ -33,6 +33,22 @@ public sealed class RoomFinishRow
     public string[] Values { get; set; } = [];
 }
 
+public sealed record RoomFinishMissing(string Source, string Sheet, int Row, string Floor, string Number,
+    string Name, string Reason, string RelatedRooms);
+
+public sealed record RoomFinishModelReview(string Model, string Sheet, int SourceRows, int PlacedRooms,
+    int UnnamedRooms, IReadOnlyList<RoomFinishMissing> Missing, string Status);
+
+public static class RoomFinishMissingReview
+{
+    public static List<RoomFinishModelReview> Inspect(RoomFinishProfile profile, IEnumerable<ModelSnapshot> models)
+    {
+        RoomFinishMatcher.Validate(profile);
+        var matcher = new RoomFinishMatcher(profile);
+        return models.Select(matcher.Inspect).ToList();
+    }
+}
+
 internal sealed class RoomFinishMatcher
 {
     internal static readonly string[] Fields = ["실내재료마감-바닥", "실내재료마감-걸레받이", "실내재료마감-벽", "실내재료마감-천장"];
@@ -89,40 +105,18 @@ internal sealed class RoomFinishMatcher
         Action<string, string, string, ParameterRow[]> propose, Action<string> note)
     {
         if (source.RoomUnplaced || Compact(name) is "" or "ND") return false;
-        var modelFile = source.ProjectCentralPath;
-        if (string.IsNullOrWhiteSpace(modelFile)) modelFile = source.ModelPath;
-        var file = Path.GetFileNameWithoutExtension(modelFile);
-        if (!buildings.TryGetValue(file, out var building))
-            buildings[file] = building = FindBuilding(file);
+        var building = BuildingFor(string.IsNullOrWhiteSpace(source.ProjectCentralPath) ? source.ModelPath : source.ProjectCentralPath);
         if (building == null) return false;
-        var level = One(r => r.ParameterKey == GuardhouseRoomRules.LevelKey);
-        var storey = One(r => r.Name == "층");
-        var side = One(r => r.Name == "지상지하");
-        var floor = Level(Text(level));
-        var evidence = new List<ParameterRow>();
-        if (level != null) evidence.Add(level);
-        if (floor.Length == 0)
-        {
-            var below = Compact(Text(side));
-            if (below is "F" or "B" && int.TryParse(Text(storey), out int number) && number is >= 0 and <= 99)
-            {
-                floor = below + number.ToString(CultureInfo.InvariantCulture);
-                evidence.AddRange(new[] { storey, side }.OfType<ParameterRow>());
-            }
-        }
+        var (floor, level, evidence) = RoomFloor(rows, building);
         if (floor.Length == 0)
         {
             note("Revit 레벨에서 층을 확인할 수 없음");
             return false;
         }
 
-        if (floor == "B?" && building.BasementLevels == 1) floor = "B1";
-        var numberRows = new[] { One(r => r.Name == "기존 실번호"), One(r => r.ParameterKey == GuardhouseRoomRules.NumberKey),
-            One(r => r.Name == "실번호") }.OfType<ParameterRow>().ToList();
+        var numberRows = RoomNumberRows(rows);
         var key = RoomName(name);
-        if (!candidates.TryGetValue(building, out var indexed))
-            candidates[building] = indexed = building.Rows.Select(row => new Candidate(row, RoomName(row.Name),
-                Level(row.Floor), RoomNumbers(row.Number).ToHashSet(StringComparer.Ordinal))).ToArray();
+        var indexed = CandidatesFor(building);
 
         var withoutNumber = Pick([]);
         var same = withoutNumber;
@@ -142,7 +136,7 @@ internal sealed class RoomFinishMatcher
         }
         if (same.Count == 0)
         {
-            note($"{building.Sheet} / 레벨 '{Text(level)}' / 같은 층에서 확인되는 대응 실명·실번호 없음");
+            note($"{building.Sheet} / 레벨 '{level}' / 같은 층에서 확인되는 대응 실명·실번호 없음");
             return false;
         }
         var written = false;
@@ -164,11 +158,6 @@ internal sealed class RoomFinishMatcher
         }
         return written;
 
-        ParameterRow? One(Func<ParameterRow, bool> find)
-        {
-            var found = rows.Where(find).Take(2).ToList();
-            return found.Count == 1 ? found[0] : null;
-        }
         List<Candidate> Pick(HashSet<string> numbers)
         {
             var matches = indexed.Select(c => (Candidate: c, Rank: Rank(c, numbers))).Where(m => m.Rank > 0).ToList();
@@ -183,15 +172,112 @@ internal sealed class RoomFinishMatcher
         int Rank(Candidate c, HashSet<string> numbers)
         {
             var hasNumber = c.Numbers.Overlaps(numbers);
-            int floorRank = c.Floor == floor ? 4 :
-                c.Floor == "B?" && floor == "B1" && building.BasementLevels <= 1 ||
-                c.Floor == "RF" && floor == "RF1" || c.Floor == "PH" && floor == "PH1" ? 3 :
-                c.Floor == "*" || c.Row.Floor.Length == 0 && building.SingleFloor && floor == "F1" ? 2 :
-                c.Row.Floor.Length == 0 && hasNumber ? 1 : 0;
+            var floorRank = FloorRank(c, building, floor, hasNumber);
             if (floorRank == 0) return 0;
             var nameRank = NameRank(key, c.Name);
             return nameRank == 0 ? 0 : floorRank * 100 + nameRank * 10 + (hasNumber ? 1 : 0);
         }
+    }
+
+    internal RoomFinishModelReview Inspect(ModelSnapshot model)
+    {
+        var path = string.IsNullOrWhiteSpace(model.CentralPath) ? model.Path : model.CentralPath;
+        var modelName = Path.GetFileName(path);
+        if (modelName.Length == 0) modelName = model.Title;
+        var building = BuildingFor(path);
+        if (building == null) return new(modelName, "", 0, 0, 0, [], "연결된 마감표 시트 없음");
+        if (model.RoomIdentityVersion < 3 || model.RequiresRequery)
+            return new(modelName, building.Sheet, building.Rows.Count, 0, 0, [], "모델 재조회 필요");
+
+        var placed = model.Owners.Concat(model.Rows)
+            .Where(r => r.Scope == "인스턴스" && r.CategoryKey == RoomUsePlanner.RoomCategory)
+            .GroupBy(r => r.OwnerId)
+            .Where(g => !g.Any(r => r.RoomUnplaced)).Select(g => g.ToList()).ToList();
+        var rooms = new List<(NameKey Key, string Floor, string Level, string Label, HashSet<string> Numbers)>();
+        foreach (var room in placed)
+        {
+            var realName = One(room, r => r.Name == "실명");
+            var label = realName is { Storage: "String", HasValue: true } ? realName.Raw.Trim() : "";
+            if (Compact(label) is "" or "ND") continue;
+            var (floor, level, _) = RoomFloor(room, building);
+            var numbers = RoomNumberRows(room).SelectMany(r => RoomNumbers(Text(r))).ToHashSet(StringComparer.Ordinal);
+            rooms.Add((RoomName(label), floor, level, label, numbers));
+        }
+        var missing = new List<RoomFinishMissing>();
+        foreach (var candidate in CandidatesFor(building))
+        {
+            // 존재 여부를 대조한다. 값이 이미 채워져 있거나 마감 후보가 충돌해도 룸이 있으면 집계하지 않는다.
+            var related = rooms.Where(r => NameRank(r.Key, candidate.Name) > 0).ToList();
+            if (related.Any(r => FloorRank(candidate, building, r.Floor, candidate.Numbers.Overlaps(r.Numbers)) > 0)) continue;
+            var reason = related.Count == 0 ? "대응 실명 없음" :
+                candidate.Floor.Length == 0 || related.Any(r => r.Floor.Length == 0) ? "층 확인 필요" : "다른 층에만 있음";
+            var relatedNames = related.Select(r => $"{r.Label} [{(r.Level.Length > 0 ? r.Level : r.Floor.Length > 0 ? r.Floor : "층 미확인")}]")
+                .Distinct(StringComparer.Ordinal).ToList();
+            var examples = string.Join(" · ", relatedNames.Take(5)) + (relatedNames.Count > 5 ? $" 외 {relatedNames.Count - 5}개" : "");
+            missing.Add(new(building.Source, building.Sheet, candidate.Row.Row, candidate.Row.Floor, candidate.Row.Number,
+                candidate.Row.Name, reason, examples));
+        }
+        return new(modelName, building.Sheet, building.Rows.Count, placed.Count, placed.Count - rooms.Count, missing,
+            placed.Count == 0 ? "배치 룸 없음" : "대조 완료");
+    }
+
+    private RoomFinishBuilding? BuildingFor(string path)
+    {
+        var file = Path.GetFileNameWithoutExtension(path);
+        if (!buildings.TryGetValue(file, out var building))
+            buildings[file] = building = FindBuilding(file);
+        return building;
+    }
+
+    private Candidate[] CandidatesFor(RoomFinishBuilding building)
+    {
+        if (!candidates.TryGetValue(building, out var indexed))
+            candidates[building] = indexed = building.Rows.Select(row => new Candidate(row, RoomName(row.Name),
+                Level(row.Floor), RoomNumbers(row.Number).ToHashSet(StringComparer.Ordinal))).ToArray();
+        return indexed;
+    }
+
+    private static ParameterRow? One(IReadOnlyList<ParameterRow> rows, Func<ParameterRow, bool> find)
+    {
+        var found = rows.Where(find).Take(2).ToList();
+        return found.Count == 1 ? found[0] : null;
+    }
+
+    private static List<ParameterRow> RoomNumberRows(IReadOnlyList<ParameterRow> rows) =>
+        new[] { One(rows, r => r.Name == "기존 실번호"), One(rows, r => r.ParameterKey == GuardhouseRoomRules.NumberKey),
+            One(rows, r => r.Name == "실번호") }.OfType<ParameterRow>().ToList();
+
+    private static (string Floor, string Display, List<ParameterRow> Evidence) RoomFloor(
+        IReadOnlyList<ParameterRow> rows, RoomFinishBuilding building)
+    {
+        var level = One(rows, r => r.ParameterKey == GuardhouseRoomRules.LevelKey);
+        var display = Text(level);
+        var floor = Level(display);
+        var evidence = new List<ParameterRow>();
+        if (level != null) evidence.Add(level);
+        if (floor.Length == 0)
+        {
+            var storey = One(rows, r => r.Name == "층");
+            var side = One(rows, r => r.Name == "지상지하");
+            var below = Compact(Text(side));
+            if (below is "F" or "B" && int.TryParse(Text(storey), out int number) && number is >= 0 and <= 99)
+            {
+                floor = below + number.ToString(CultureInfo.InvariantCulture);
+                evidence.AddRange(new[] { storey, side }.OfType<ParameterRow>());
+            }
+        }
+        if (floor == "B?" && building.BasementLevels == 1) floor = "B1";
+        return (floor, display, evidence);
+    }
+
+    private static int FloorRank(Candidate candidate, RoomFinishBuilding building, string floor, bool hasNumber)
+    {
+        if (floor.Length == 0) return 0;
+        if (candidate.Floor == floor) return 4;
+        if (candidate.Floor == "B?" && floor == "B1" && building.BasementLevels <= 1 ||
+            candidate.Floor == "RF" && floor == "RF1" || candidate.Floor == "PH" && floor == "PH1") return 3;
+        if (candidate.Floor == "*" || candidate.Row.Floor.Length == 0 && building.SingleFloor && floor == "F1") return 2;
+        return candidate.Row.Floor.Length == 0 && hasNumber ? 1 : 0;
     }
 
     private RoomFinishBuilding? FindBuilding(string file)
