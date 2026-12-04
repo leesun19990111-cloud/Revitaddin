@@ -7,6 +7,8 @@ namespace SunnyParameterManager.Bridge;
 
 internal static class ValueAuditReader
 {
+    private const string MissingCategory = "카테고리 미제공";
+
     internal static string ResolveSource(string source, Action<string> step)
     {
         using var info = ModelEngine.ReadFileInfo(source, step);
@@ -20,6 +22,9 @@ internal static class ValueAuditReader
         var occurrences = new Dictionary<string, (int Count, string First)>(StringComparer.Ordinal);
         var typeUses = new Dictionary<long, int>();
         var matchedPlanes = new HashSet<long>();
+        var namedOwners = new Dictionary<long, (Element Element, string Name)>();
+        var dependentNames = new Dictionary<long, string>();
+        var duplicateNames = new HashSet<long>();
         var textType = SpecTypeId.String.Text;
         var multilineType = SpecTypeId.String.MultilineText;
         var urlType = SpecTypeId.String.Url;
@@ -44,6 +49,24 @@ internal static class ValueAuditReader
                 Attempt("요소 속성 읽기", () => ReadElement(element));
         }
 
+        if (dependentNames.Count > 0)
+        {
+            step("실제 유형·패밀리와 종속 요소의 중복 이름 확인");
+            var names = dependentNames.Values.ToHashSet(StringComparer.Ordinal);
+            foreach (var (owner, ownerName) in namedOwners.Values)
+            {
+                if (owner is not (ElementType or Family) || !names.Contains(ownerName)) continue;
+                Attempt("유형·패밀리의 종속 요소 읽기", () =>
+                {
+                    foreach (var dependentId in owner.GetDependentElements(null))
+                    {
+                        if (dependentNames.TryGetValue(dependentId.Value, out var name) && name == ownerName)
+                            duplicateNames.Add(dependentId.Value);
+                    }
+                });
+            }
+        }
+
         if (matchedPlanes.Count > 0)
         {
             step("작업 평면을 쓰는 스케치의 소유 요소 확인");
@@ -61,32 +84,60 @@ internal static class ValueAuditReader
                         owners.Add(sketch.OwnerId.Value);
                     });
             });
-            var ownerLabels = new Dictionary<long, string>();
+            var ownerDetails = new Dictionary<long, (string Description, string? Category)>();
             foreach (var (plane, owners) in ownersByPlane)
             {
                 var examples = new List<string>();
-                foreach (var ownerId in owners.Order().Take(2))
+                var categories = new HashSet<string>(StringComparer.Ordinal);
+                var unresolved = false;
+                var allOwnersRepeatName = dependentNames.TryGetValue(plane, out var planeName);
+                foreach (var ownerId in owners.Order())
                 {
+                    var includeExample = examples.Count < 2;
                     var ownerLabel = $"ID {ownerId}";
-                    Attempt("작업 평면 연결 요소 이름 읽기", () =>
+                    string? category = null;
+                    var repeatsName = false;
+                    Attempt("작업 평면 연결 요소 정보 읽기", () =>
                     {
                         var owner = doc.GetElement(new ElementId(ownerId));
-                        if (owner != null) ownerLabel = $"{owner.Category?.Name ?? owner.GetType().Name} {owner.Name} (ID {ownerId})";
+                        if (owner == null) return;
+                        category = owner.Category?.Name;
+                        var name = includeExample || allOwnersRepeatName ? owner.Name : "";
+                        if (includeExample) ownerLabel = $"{category ?? owner.GetType().Name} {name} (ID {ownerId})";
+                        if (allOwnersRepeatName && name == planeName)
+                        {
+                            repeatsName = (namedOwners.TryGetValue(ownerId, out var named) && named.Name == planeName) ||
+                                (namedOwners.TryGetValue(owner.GetTypeId().Value, out var type) && type.Name == planeName);
+                        }
                     });
-                    examples.Add(ownerLabel);
+                    allOwnersRepeatName &= repeatsName;
+                    if (string.IsNullOrEmpty(category)) unresolved = true;
+                    else categories.Add(category);
+                    if (includeExample) examples.Add(ownerLabel);
                 }
-                ownerLabels[plane] = $"연결 스케치의 소유 요소 {owners.Count:N0}개 · {string.Join(", ", examples)}";
+                if (allOwnersRepeatName) duplicateNames.Add(plane);
+                var ownerCategory = unresolved ? null : categories.Count == 1 ? categories.Single() : "복수 카테고리";
+                ownerDetails[plane] = ($"연결 스케치의 소유 요소 {owners.Count:N0}개 · {string.Join(", ", examples)}", ownerCategory);
             }
             for (int i = 0; i < result.Hits.Count; i++)
             {
                 var hit = result.Hits[i];
                 if (hit.Kind != "작업 평면" || !long.TryParse(hit.ElementId, out var id)) continue;
-                result.Hits[i] = hit with
+                if (ownerDetails.TryGetValue(id, out var owner))
                 {
-                    Description = hit.Description + " · " + ownerLabels.GetValueOrDefault(id, "연결 스케치의 소유 요소 미확인")
-                };
+                    result.Hits[i] = hit with
+                    {
+                        Category = hit.Category == MissingCategory ? owner.Category ?? MissingCategory : hit.Category,
+                        Description = hit.Description + " · " + owner.Description
+                    };
+                }
+                else result.Hits[i] = hit with { Description = hit.Description + " · 연결 스케치의 소유 요소 미확인" };
             }
         }
+
+        if (duplicateNames.Count > 0)
+            result.Hits.RemoveAll(hit => hit.FieldKey == "name" && long.TryParse(hit.ElementId, out var id) &&
+                duplicateNames.Contains(id));
 
         if (doc.IsWorkshared)
         {
@@ -132,6 +183,7 @@ internal static class ValueAuditReader
         }
         result.CoverageNotes.Add("객체 이름과 Revit에 표시되는 문자형 매개변수를 검사했습니다. 내부 숨김 매개변수와 숫자 서식에서 생성된 표시 문자는 범위 밖입니다.");
         result.CoverageNotes.Add("뷰 필터(규칙·선택)와 범례 구성요소는 검사와 집계에서 제외했습니다.");
+        result.CoverageNotes.Add("상위 요소와 이름이 같은 내부 종속 요소·작업 평면은 이름을 한 번만 집계했습니다. 패밀리는 지정 카테고리, 작업 평면은 연결 스케치 소유 요소의 카테고리를 표시합니다.");
         if (foundSchedule)
             result.CoverageNotes.Add("일람표는 이름과 열 머리글을 검사했습니다. 표의 자유 입력 셀·계산 결과는 이 조회 범위 밖입니다.");
         if (foundAppearance)
@@ -143,8 +195,9 @@ internal static class ValueAuditReader
         void ReadElement(Element element)
         {
             if (element is FilterElement) return;
-            var category = element.Category;
-            if (category?.Id.Value == (long)BuiltInCategory.OST_LegendComponents) return;
+            var category = element.Category ?? (element as Family)?.FamilyCategory;
+            if (category?.Id.Value is (long)BuiltInCategory.OST_LegendComponents or
+                (long)BuiltInCategory.OST_PreviewLegendComponents) return;
             var typeId = element is ElementType ? ElementId.InvalidElementId : element.GetTypeId();
             var room = element as Room;
             if (typeId != ElementId.InvalidElementId && (room == null || room.Location != null))
@@ -175,7 +228,15 @@ internal static class ValueAuditReader
             if (!ownName && profile.Matches(name))
                 ownName = !string.Equals(name, doc.GetElement(typeId)?.Name, StringComparison.Ordinal);
             if (ownName && element is not (TextNote or ModelText or ProjectInfo))
+            {
                 Add("name", nameField, name);
+                if (profile.Matches(name))
+                {
+                    if (element is SketchPlane || (category == null && element.GetType() == typeof(Element)))
+                        dependentNames.Add(element.Id.Value, name);
+                    else if (category != null) namedOwners.Add(element.Id.Value, (element, name));
+                }
+            }
             if (element is TextNote note) Add("text", "본문", note.Text);
             if (element is ModelText modelText) Add("text", "본문", modelText.Text);
             if (element is GlobalParameter global && global.GetValue() is StringParameterValue text)
@@ -228,7 +289,7 @@ internal static class ValueAuditReader
                 if (context == null) Attempt("객체 위치 읽기", () => context = room is { Location: null } ? "미배치" :
                     (doc.GetElement(element.OwnerViewId)?.Name ?? doc.GetElement(element.LevelId)?.Name ?? ""));
                 description ??= Describe();
-                result.Hits.Add(new("element:" + id, scope, category?.Name ?? "카테고리 미제공", label ?? name, id, key, field,
+                result.Hits.Add(new("element:" + id, scope, category?.Name ?? MissingCategory, label ?? name, id, key, field,
                     value, profile.MatchKind(value), context ?? "", description));
             }
 
