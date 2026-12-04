@@ -28,6 +28,8 @@ public sealed class RoomFinishRow
 {
     public int Row { get; set; }
     public string Floor { get; set; } = "";
+    // 입력용 층을 도면명에서 보완했을 때도 역대조는 엑셀 층 셀의 원래 값을 사용한다.
+    public string? SourceFloor { get; set; }
     public string Number { get; set; } = "";
     public string Name { get; set; } = "";
     public string[] Values { get; set; } = [];
@@ -208,13 +210,15 @@ internal sealed class RoomFinishMatcher
         {
             // 존재 여부를 대조한다. 값이 이미 채워져 있거나 마감 후보가 충돌해도 룸이 있으면 집계하지 않는다.
             var related = rooms.Where(r => NameRank(r.Key, candidate.Name) > 0).ToList();
-            if (related.Any(r => FloorRank(candidate, building, r.Floor, candidate.Numbers.Overlaps(r.Numbers)) > 0)) continue;
+            var sourceFloor = candidate.Row.SourceFloor ?? candidate.Row.Floor;
+            if (related.Count > 0 && (string.IsNullOrWhiteSpace(sourceFloor) ||
+                related.Any(r => FloorRank(candidate, building, r.Floor, candidate.Numbers.Overlaps(r.Numbers)) > 0))) continue;
             var reason = related.Count == 0 ? "대응 실명 없음" :
                 candidate.Floor.Length == 0 || related.Any(r => r.Floor.Length == 0) ? "층 확인 필요" : "다른 층에만 있음";
             var relatedNames = related.Select(r => $"{r.Label} [{(r.Level.Length > 0 ? r.Level : r.Floor.Length > 0 ? r.Floor : "층 미확인")}]")
                 .Distinct(StringComparer.Ordinal).ToList();
             var examples = string.Join(" · ", relatedNames.Take(5)) + (relatedNames.Count > 5 ? $" 외 {relatedNames.Count - 5}개" : "");
-            missing.Add(new(building.Source, building.Sheet, candidate.Row.Row, candidate.Row.Floor, candidate.Row.Number,
+            missing.Add(new(building.Source, building.Sheet, candidate.Row.Row, sourceFloor, candidate.Row.Number,
                 candidate.Row.Name, reason, examples));
         }
         return new(modelName, building.Sheet, building.Rows.Count, placed.Count, placed.Count - rooms.Count, missing,

@@ -33,7 +33,10 @@ internal static class RoomFinishTests
                                 Row(8, "3층", "회의실", "도장2", "302"),
                                 Row(9, "", "창고", "목재", "112"),
                                 Row(10, "지붕", "창고", "옥상 코팅"),
-                                Row(11, "지하1층", "창고", "지하 도장")
+                                Row(11, "지하1층", "창고", "지하 도장"),
+                                new() { Row = 12, Floor = "5층", SourceFloor = "", Name = "회의실", Values = ["도장", "", "", ""] },
+                                Row(13, "", "연회실", "마루"),
+                                Row(14, "3층", "실험실", "에폭시")
                             ] }
                     ]
                 }
@@ -123,13 +126,16 @@ internal static class RoomFinishTests
         Add("meeting", Room(model, "회의실", "3F"));
         Add("store", Room(model, "창고", "1F", "113"));
         Add("unplaced", Room(model, "창고", "B1층", unplaced: true));
+        Add("unknown-level", Room(model, "실험실", ""));
         Add("blank", Room(model, "", "1F"));
         var models = RoomFinishMissingReview.Inspect(profile, [snapshot, new() { Path = other, RoomIdentityVersion = 3 }]);
         var report = models[0];
         check(report.Missing.All(r => r.Name is not ("화장실(남, 여)" or "회의실")) &&
-            report.UnnamedRooms == 1, "역검토에서 화장실 동의어, 기존 마감과 값 충돌이 있는 실제 룸을 미확인 목록에서 제외");
+            report.UnnamedRooms == 1, "마감 매칭에 사용하는 화장실 동의어와 이미 확인된 실제 룸을 미확인 목록에서 제외");
+        check(report.Missing.All(r => r.Row is not (9 or 12)) && report.Missing.Single(r => r.Row == 13).Reason == "대응 실명 없음",
+            "마감표 층 공란은 실번호 없이 모든 층 검색, 도면명에서 보완한 층과 원본 층 구분");
         check(report.Missing.Single(r => r.Row == 6).Reason == "다른 층에만 있음" &&
-            report.Missing.Single(r => r.Row == 9).Reason == "층 확인 필요" &&
+            report.Missing.Single(r => r.Row == 14).Reason == "층 확인 필요" &&
             report.Missing.Any(r => r.Row == 11) && models[1].SourceRows == 0, "다른 층과 층 근거 부족, 미배치 룸, 마감표가 없는 모델 구분");
 
         var folder = Path.Combine(Path.GetTempPath(), "sunny-room-finish-missing-" + Guid.NewGuid().ToString("N"));
