@@ -19,6 +19,7 @@ internal static class ValueAuditReader
         var result = new ValueAuditSnapshot();
         var occurrences = new Dictionary<string, (int Count, string First)>(StringComparer.Ordinal);
         var typeUses = new Dictionary<long, int>();
+        var matchedPlanes = new HashSet<long>();
         var textType = SpecTypeId.String.Text;
         var multilineType = SpecTypeId.String.MultilineText;
         var urlType = SpecTypeId.String.Url;
@@ -41,6 +42,50 @@ internal static class ValueAuditReader
             using var collector = new FilteredElementCollector(doc);
             foreach (var element in isType ? collector.WhereElementIsElementType() : collector.WhereElementIsNotElementType())
                 Attempt("요소 속성 읽기", () => ReadElement(element));
+        }
+
+        if (matchedPlanes.Count > 0)
+        {
+            step("작업 평면을 쓰는 스케치의 소유 요소 확인");
+            var ownersByPlane = new Dictionary<long, HashSet<long>>();
+            Attempt("작업 평면 연결 읽기", () =>
+            {
+                using var sketches = new FilteredElementCollector(doc);
+                foreach (var sketch in sketches.OfClass(typeof(Sketch)).Cast<Sketch>())
+                    Attempt("스케치의 소유 요소 읽기", () =>
+                    {
+                        if (sketch.SketchPlane is not { } plane || !matchedPlanes.Contains(plane.Id.Value) ||
+                            sketch.OwnerId == ElementId.InvalidElementId) return;
+                        if (!ownersByPlane.TryGetValue(plane.Id.Value, out var owners))
+                            ownersByPlane.Add(plane.Id.Value, owners = []);
+                        owners.Add(sketch.OwnerId.Value);
+                    });
+            });
+            var ownerLabels = new Dictionary<long, string>();
+            foreach (var (plane, owners) in ownersByPlane)
+            {
+                var examples = new List<string>();
+                foreach (var ownerId in owners.Order().Take(2))
+                {
+                    var ownerLabel = $"ID {ownerId}";
+                    Attempt("작업 평면 연결 요소 이름 읽기", () =>
+                    {
+                        var owner = doc.GetElement(new ElementId(ownerId));
+                        if (owner != null) ownerLabel = $"{owner.Category?.Name ?? owner.GetType().Name} {owner.Name} (ID {ownerId})";
+                    });
+                    examples.Add(ownerLabel);
+                }
+                ownerLabels[plane] = $"연결 스케치의 소유 요소 {owners.Count:N0}개 · {string.Join(", ", examples)}";
+            }
+            for (int i = 0; i < result.Hits.Count; i++)
+            {
+                var hit = result.Hits[i];
+                if (hit.Kind != "작업 평면" || !long.TryParse(hit.ElementId, out var id)) continue;
+                result.Hits[i] = hit with
+                {
+                    Description = hit.Description + " · " + ownerLabels.GetValueOrDefault(id, "연결 스케치의 소유 요소 미확인")
+                };
+            }
         }
 
         if (doc.IsWorkshared)
@@ -86,6 +131,7 @@ internal static class ValueAuditReader
             Attempt("연결된 모델 목록", () => ReadLinks(doc, source, result.Links, Attempt));
         }
         result.CoverageNotes.Add("객체 이름과 Revit에 표시되는 문자형 매개변수를 검사했습니다. 내부 숨김 매개변수와 숫자 서식에서 생성된 표시 문자는 범위 밖입니다.");
+        result.CoverageNotes.Add("뷰에 적용하는 규칙 필터와 선택 필터는 검사에서 제외했습니다.");
         if (foundSchedule)
             result.CoverageNotes.Add("일람표는 이름과 열 머리글을 검사했습니다. 표의 자유 입력 셀·계산 결과는 이 조회 범위 밖입니다.");
         if (foundAppearance)
@@ -96,22 +142,29 @@ internal static class ValueAuditReader
 
         void ReadElement(Element element)
         {
+            if (element is FilterElement) return;
             var typeId = element is ElementType ? ElementId.InvalidElementId : element.GetTypeId();
             var room = element as Room;
             if (typeId != ElementId.InvalidElementId && (room == null || room.Location != null))
                 typeUses[typeId.Value] = typeUses.GetValueOrDefault(typeId.Value) + 1;
+            var category = element.Category;
             var scope = element switch
             {
                 Family => "패밀리", Material => "재료", ElementType => "유형",
                 ViewSheet => "시트", ViewSchedule => "일람표", View => "뷰",
                 ProjectInfo => "프로젝트 정보", TextNote or ModelText => "문자",
-                ParameterElement or GlobalParameter => "매개변수 정의", _ => "인스턴스"
+                ParameterElement or GlobalParameter => "매개변수 정의",
+                SketchPlane => "작업 평면",
+                _ when category?.Id.Value == (long)BuiltInCategory.OST_LegendComponents => "범례 구성요소",
+                _ when category == null => "일반 요소",
+                _ => "인스턴스"
             };
             var name = "";
             Attempt("요소 이름 읽기", () => name = room == null ? element.Name ?? "" : room.get_Parameter(BuiltInParameter.ROOM_NAME)?.AsString() ?? "");
             var id = element.Id.Value.ToString(CultureInfo.InvariantCulture);
             string? label = null;
             string? context = null;
+            string? description = null;
             var nameField = scope switch
             {
                 "패밀리" => "패밀리명", "재료" => "재료명", "유형" => "유형명",
@@ -174,8 +227,43 @@ internal static class ValueAuditReader
                 });
                 if (context == null) Attempt("객체 위치 읽기", () => context = room is { Location: null } ? "미배치" :
                     (doc.GetElement(element.OwnerViewId)?.Name ?? doc.GetElement(element.LevelId)?.Name ?? ""));
-                result.Hits.Add(new("element:" + id, scope, element.Category?.Name ?? "", label ?? name, id, key, field,
-                    value, profile.MatchKind(value), context ?? ""));
+                description ??= Describe();
+                result.Hits.Add(new("element:" + id, scope, category?.Name ?? "카테고리 미제공", label ?? name, id, key, field,
+                    value, profile.MatchKind(value), context ?? "", description));
+            }
+
+            string Describe()
+            {
+                if (scope == "범례 구성요소")
+                    return "범례 뷰에 배치한 모델 유형의 그래픽 견본입니다.";
+                if (scope is not ("일반 요소" or "작업 평면")) return "";
+
+                string detail;
+                if (element is SketchPlane workPlane)
+                {
+                    matchedPlanes.Add(element.Id.Value);
+                    detail = "스케치나 모델 요소를 그리는 기준 평면입니다.";
+                    Attempt("작업 평면 방향 읽기", () =>
+                    {
+                        using var plane = workPlane.GetPlane();
+                        var vertical = Math.Abs(plane.Normal.Z);
+                        var direction = vertical < 1e-6 ? "수직" : vertical > 1 - 1e-6 ? "수평" : "경사";
+                        detail += " · 방향 " + direction;
+                    });
+                }
+                else
+                {
+                    detail = element.GetType() == typeof(Element)
+                        ? "Revit에서 세부 종류와 카테고리를 제공하지 않는 요소입니다."
+                        : $"Revit 분류 {element.GetType().Name} · 세부 카테고리 미제공";
+                }
+                if (doc.IsWorkshared)
+                    Attempt("요소 작업세트 읽기", () =>
+                    {
+                        var workset = doc.GetWorksetTable().GetWorkset(element.WorksetId);
+                        if (workset != null) detail += " · 작업세트 " + workset.Name;
+                    });
+                return detail;
             }
         }
     }

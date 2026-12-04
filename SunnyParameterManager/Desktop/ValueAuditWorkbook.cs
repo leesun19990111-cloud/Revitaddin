@@ -13,6 +13,7 @@ public static class ValueAuditWorkbook
     private const string Summary = "모델 요약";
     private const string Status = "조회 상태";
     private const int RowsPerSheet = 1_048_573;
+    private static readonly StringComparer DisplayOrder = StringComparer.Create(CultureInfo.GetCultureInfo("ko-KR"), true);
 
     public static string PathForRule(string? rulePath)
     {
@@ -53,22 +54,30 @@ public static class ValueAuditWorkbook
                     complete.Sum(m => (long?)m.HitCount) ?? 0L, $"{complete.Count:N0}개 모델"]);
                 End(writer, $"A1:D{ordered.Count + 1}", ordered.Select((m, i) => ($"A{i + 2}", firstTabs[m], "A1")));
             }
+            ValueAuditHit[] sortedHits = [];
             for (int i = 0; i < details.Count; i++)
             {
                 var d = details[i];
-                using var writer = Start(zip, i + 2, [19, 22, 42, 18, 27, 61, 21, 34, 34], 3);
+                if (d.Offset == 0)
+                    sortedHits = d.Model.Data?.Hits.OrderBy(h => h.Category, DisplayOrder)
+                        .ThenBy(h => h.Field, DisplayOrder)
+                        .ThenBy(h => h.Name, DisplayOrder)
+                        .ThenBy(h => h.OwnerKey, StringComparer.Ordinal)
+                        .ThenBy(h => h.FieldKey, StringComparer.Ordinal).ToArray() ?? [];
+                using var writer = Start(zip, i + 2, [19, 22, 42, 18, 27, 61, 21, 34, 34, 68], 3);
                 Row(writer, 1, ["← 모델 요약", d.Model.Name], link: true);
                 Row(writer, 2, [d.Model.Status, d.Model.Issue.Length > 0 ? d.Model.Issue : d.Model.Data?.Issues.FirstOrDefault() ??
                     (d.Count == 0 ? "조회 범위에서 일치하는 값 없음" : $"객체 {d.Model.ObjectCount:N0}개 · 발견 {d.Model.HitCount:N0}건"),
                     "조회 범위는 ‘조회 상태’ 시트에서 확인"], wrap: 1);
                 Row(writer, 3, ["구분", "카테고리", "객체명 · 상위 대상", "요소 ID", "발견 항목", "원본 값",
-                    "일치 구분", "위치 · 사용", "항목 식별자"], header: true);
+                    "일치 구분", "위치 · 사용", "항목 식별자", "대상 설명"], header: true);
                 for (int j = 0; j < d.Count; j++)
                 {
-                    var h = d.Model.Data!.Hits[d.Offset + j];
-                    Row(writer, j + 4, [h.Kind, h.Category, h.Name, h.ElementId, h.Field, h.Value, h.MatchKind, h.Context, h.FieldKey], problem: 5, wrap: 5);
+                    var h = sortedHits[d.Offset + j];
+                    Row(writer, j + 4, [h.Kind, h.Category, h.Name, h.ElementId, h.Field, h.Value, h.MatchKind, h.Context, h.FieldKey, h.Description],
+                        problem: 5, wrap: 5, secondWrap: 9);
                 }
-                End(writer, $"A3:I{d.Count + 3}", [("A1", Summary, "A1")]);
+                End(writer, $"A3:J{d.Count + 3}", [("A1", Summary, "A1")]);
             }
             using (var writer = Start(zip, details.Count + 2, [50, 43, 17, 92], 2))
             {
@@ -101,13 +110,15 @@ public static class ValueAuditWorkbook
         return writer;
     }
 
-    private static void Row(StreamWriter writer, int number, object?[] values, bool header = false, bool link = false, int problem = -1, int wrap = -1)
+    private static void Row(StreamWriter writer, int number, object?[] values, bool header = false, bool link = false,
+        int problem = -1, int wrap = -1, int secondWrap = -1)
     {
         writer.Write($"<row r=\"{number}\">");
         for (int i = 0; i < values.Length; i++)
         {
             var reference = RoomReviewWorkbook.ColumnName(i) + number;
-            var style = header ? 2 : i == wrap ? (i == problem ? 7 : 8) : i == problem ? 1 : link && i == 0 ? 6 : number % 2 == 0 ? 3 : 0;
+            var style = header ? 2 : i == wrap || i == secondWrap ? (i == problem ? 7 : 8) :
+                i == problem ? 1 : link && i == 0 ? 6 : number % 2 == 0 ? 3 : 0;
             if (values[i] is int or long)
                 writer.Write($"<c r=\"{reference}\" s=\"{style}\" t=\"n\"><v>{Convert.ToString(values[i], CultureInfo.InvariantCulture)}</v></c>");
             else

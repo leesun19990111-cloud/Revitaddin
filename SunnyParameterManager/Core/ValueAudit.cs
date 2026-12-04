@@ -46,7 +46,7 @@ public sealed class ValueAuditProfile
 }
 
 public sealed record ValueAuditHit(string OwnerKey, string Kind, string Category, string Name, string ElementId,
-    string FieldKey, string Field, string Value, string MatchKind, string Context);
+    string FieldKey, string Field, string Value, string MatchKind, string Context, string Description = "");
 
 public sealed record ValueAuditLink(string Path, string Name, string Issue = "");
 

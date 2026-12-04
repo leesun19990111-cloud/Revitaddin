@@ -40,9 +40,11 @@ internal static class ValueAuditTests
                 snapshot.Links = [new(Base("주차동"), "주차동.rvt"), new(Base("주차동"), "주차동.rvt"),
                     new(Base("별관"), "별관.rvt")];
                 snapshot.Hits = [
-                    new("element:1", "유형", "벽", "ND 벽", "1", "name", "유형명", "ND 벽", "구분된 값", "3개 배치"),
+                    new("element:3", "작업 평면", "카테고리 미제공", "KAC-A-WA8710_ND-T30", "3", "name", "이름",
+                        "KAC-A-WA8710_ND-T30", "구분된 값", "", "스케치나 모델 요소를 그리는 기준 평면입니다. · 방향 수직 · 벽 (ID 4)"),
+                    new("element:2", "재료", "재료", "KAC-ND", "2", "name", "재료명", "KAC-ND-𐐀", "구분된 값", ""),
                     new("element:1", "유형", "벽", "ND 벽", "1", "id:2", "제작정보", "=ND", "구분된 값", "3개 배치"),
-                    new("element:2", "재료", "재료", "KAC-ND", "2", "name", "재료명", "KAC-ND-𐐀", "구분된 값", "")];
+                    new("element:1", "유형", "벽", "ND 벽", "1", "name", "유형명", "ND 벽", "구분된 값", "3개 배치")];
             }
             else snapshot.Links = [new(Base("여객 터미널'A"), "여객 터미널'A.rvt")];
             return Task.FromResult(new Response { Success = true, Snapshot = new() { CanonicalPath = path, ValueAudit = snapshot } });
@@ -52,7 +54,7 @@ internal static class ValueAuditTests
         var first = models.Single(m => m.Selected);
         check(requests.Count == 3 && requests.Distinct().Count() == 3 && models.Count == 3,
             "여러 번 연결된 링크·순환 링크에서 각 RVT 한 번 조회");
-        check(first.ObjectCount == 2 && first.HitCount == 3 && models.Single(m => m.Name == "주차동.rvt").HitCount == 0 &&
+        check(first.ObjectCount == 3 && first.HitCount == 4 && models.Single(m => m.Name == "주차동.rvt").HitCount == 0 &&
             models.Single(m => m.Name == "별관.rvt").HitCount == null, "객체의 여러 발견·실제 0건·조회 실패 구분");
         var stopped = ValueAuditBatch.Run([Base("여객 터미널'A")], _ => throw new Exception("조회하면 안 됨"),
             (_, _) => { }, () => true, _ => Task.FromResult(false)).GetAwaiter().GetResult();
@@ -87,7 +89,7 @@ internal static class ValueAuditTests
             XElement Cell(XDocument sheet, string address) => sheet.Descendants(x + "c").Single(c => (string?)c.Attribute("r") == address);
             var summary = Xml("xl/worksheets/sheet1.xml");
             check(summary.Descendants(x + "row").First().Elements().Select(e => e.Value).SequenceEqual(["중앙모델명", "객체 수", "발견 건수", "조회 상태"]) &&
-                Cell(summary,"B2").Value == "2" && Cell(summary,"C2").Value == "3", "실제 XLSX 첫 시트의 요청된 4개 열과 숫자 집계");
+                Cell(summary,"B2").Value == "3" && Cell(summary,"C2").Value == "4", "실제 XLSX 첫 시트의 요청된 4개 열과 숫자 집계");
             var tabs = Xml("xl/workbook.xml").Descendants(x + "sheet").Select(e => (string)e.Attribute("name")!).ToList();
             check(tabs.Count == 5 && tabs[0] == "모델 요약" && tabs[^1] == "조회 상태" &&
                 summary.Descendants(x + "hyperlink").Select(e => (string?)e.Attribute("location")).SequenceEqual(
@@ -98,6 +100,13 @@ internal static class ValueAuditTests
                 (string?)Cell(detail,"F5").Attribute("t") == "inlineStr" && Cell(detail,"F5").Value == "=ND" &&
                 Cell(detail,"F6").Value == "KAC-ND-𐐀" && (string?)Cell(detail,"F5").Attribute("s") == "7",
                 "상세의 요약 복귀 링크, 원본 문자와 강조 셀 보존");
+            check(Cell(detail, "B4").Value == "벽" && Cell(detail, "B5").Value == "벽" &&
+                Cell(detail, "B6").Value == "재료" && Cell(detail, "B7").Value == "카테고리 미제공" &&
+                Cell(detail, "E4").Value == "유형명" && Cell(detail, "E5").Value == "제작정보",
+                "모델 상세에서 카테고리를 먼저 묶고 각 카테고리 안에서 발견 항목을 정렬");
+            check(Cell(detail, "J3").Value == "대상 설명" && Cell(detail, "J7").Value.Contains("방향 수직") &&
+                (string?)Cell(detail, "J7").Attribute("s") == "8" && (string?)detail.Root!.Element(x + "autoFilter")?.Attribute("ref") == "A3:J7",
+                "작업 평면 설명 열의 줄바꿈과 필터 적용 범위");
             var status = Xml("xl/worksheets/sheet5.xml");
             check(status.Descendants(x + "row").Any(row => row.Value.Contains("검사 범위") && row.Value.Contains("일람표 자유 입력 셀")),
                 "조회 완료 상태와 별도로 의도적으로 제한한 일람표 검사 범위 기록");
