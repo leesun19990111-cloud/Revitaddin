@@ -20,7 +20,11 @@ internal static class RoomFinishTests
                 Terms = [new() { Name = "화장실", Code = "34101", Use = "C", NameMatches = ["화장실"] }],
                 Finish = new()
                 {
-                    RoomAliases = [["기계실", "Mechanical Room"]],
+                    RoomAliases =
+                    [
+                        ["기계실", "Mechanical Room"], ["탈의실", "Locker Room"], ["샤워실", "Shower Room"],
+                        ["복도", "Corridor"], ["계단실", "Stairwell"], ["교육장", "Training Room"]
+                    ],
                     Buildings =
                     [
                         new() { Airport = "MWX", Code = "1D001-1", UniqueCode = true, Sheet = "여객터미널",
@@ -36,7 +40,42 @@ internal static class RoomFinishTests
                                 Row(11, "지하1층", "창고", "지하 도장"),
                                 new() { Row = 12, Floor = "5층", SourceFloor = "", Name = "회의실", Values = ["도장", "", "", ""] },
                                 Row(13, "", "연회실", "마루"),
-                                Row(14, "3층", "실험실", "에폭시")
+                                Row(14, "3층", "실험실", "에폭시"),
+                                Row(15, "1층", "탈의실 (남, 여)", "탈의실 공통"),
+                                Row(16, "1층", "샤워실(남/여)", "샤워실 공통"),
+                                Row(17, "지하1층", "휴게실(남·여)", "휴게실 공통"),
+                                Row(18, "1층", "숙직실 #1,2,3", "숙직실 공통"),
+                                Row(19, "1층", "창고#1,#2", "창고 공통"),
+                                Row(20, "공통", "복도(1~2층)", "복도 타일"),
+                                Row(21, "1층", "1층, 2층 계단실", "계단 코팅"),
+                                Row(22, "1층", "사무실-1~43", "사무실 타일"),
+                                Row(23, "1층", "샤워실(여)2", "여자 샤워실 2"),
+                                Row(24, "2층", "복도", "2층 복도 전용"),
+                                Row(25, "", "준비실", "전층 준비실"),
+                                Row(26, "1층", "복도(2, 3층)", "서관 복도"),
+                                Row(27, "", "통로(지하2~1층)", "지하 통로"),
+                                Row(28, "1층", "진료실(여)", "여성 전용"),
+                                Row(29, "1층", "대기실(남녀)-1~3", "대기실 공통"),
+                                Row(30, "1층", "상황실(사무실1, 2)", "상황실 구분"),
+                                Row(31, "1층", "물품실 #1,3", "물품실 공통"),
+                                Row(32, "1층", "복도(1F~3F)", "복도 면적"),
+                                Row(33, "공통", "승강기홀 1층 및 3층", "승강기홀 타일"),
+                                Row(34, "1층", "홀(1~3층)", "홀 코팅"),
+                                Row(35, "공통", "램프(B2~2F)", "램프 석재"),
+                                Row(36, "지붕1~3층", "창고", "옥상 코팅"),
+                                Row(37, "1층", "경비실-1, -3", "경비실 타일"),
+                                Row(38, "공통", "전실1~2층", "전실 도장"),
+                                Row(39, "2층", "교육장및휴게실", "교육장·휴게실 마감"),
+                                Row(40, "1층", "사무실/창고/회의실", "세 가지 용도 마감"),
+                                Row(41, "1층", "교육장(휴게실)", "부속 설명 마감"),
+                                Row(42, "2층", "탈의,샤워실", "탈의·샤워 공통"),
+                                Row(43, "2층", "샤워실", "샤워실 전용"),
+                                Row(44, "2층", "대기실(여)", "여자 대기실"),
+                                Row(45, "2층", "숙직실(여)", "여자 숙직실"),
+                                Row(46, "1층", "전기/기계실", "전기·기계 공통"),
+                                Row(47, "4층", "기계/공조실", "기계·공조 마감"),
+                                Row(48, "2층", "알람밸브실-1", "도장 A"),
+                                Row(49, "2층", "알람밸브실-2", "도장 B")
                             ] }
                     ]
                 }
@@ -54,7 +93,7 @@ internal static class RoomFinishTests
                 $"통합 화장실 매칭과 실제 층 근거 유지 ({name})");
         }
         check(FinishEdits(rule, Room(model, "Mechanical Room", "2ND.FL GL+6300")).Any(e => e.Value == "에폭시") &&
-            FinishEdits(rule, Room(model, "Mechanical Room", "1ST.F.L")).Count == 0,
+            FinishEdits(rule, Room(model, "Mechanical Room", "3RD.F.L")).Count == 0,
             "명시 동의어 및 영문 레벨 매칭, 서로 다른 층 격리");
         check(FinishEdits(rule, Room(other, "화장실", "2F")).Count == 0 &&
             FinishEdits(rule, Room(model, "화장실", "B2")).Count == 0,
@@ -69,8 +108,8 @@ internal static class RoomFinishTests
             FinishEdits(rule, Room(model, "화장실", "2F", unplaced: true)).Count == 0,
             "기존 마감값과 미배치 룸 보존");
         check(FinishEdits(rule, Room(model, "창고", "1F", "112")).Any(e => e.Value == "목재") &&
-            FinishEdits(rule, Room(model, "창고", "1F", "113")).Count == 0,
-            "엑셀 층이 비어 있으면 같은 이름과 도면 실번호 확인");
+            FinishEdits(rule, Room(model, "창고", "2F", "113")).Any(e => e.Value == "목재"),
+            "엑셀 층 공란의 실명은 모든 층에서 대조");
         check(FinishEdits(rule, Room(model, "창고", "ROOOF.FL GL+62,050")).Any(e => e.Value == "옥상 코팅") &&
             FinishEdits(rule, Room(model, "창고", "B1층")).Any(e => e.Value == "지하 도장"),
             "실모델의 지붕층 영문 표기와 지하층 혼합 표기 인식");
@@ -89,6 +128,7 @@ internal static class RoomFinishTests
         var derived = Room(model, "회의실", "3F").Append(Field(model, false, "실번호", "302"));
         check(FinishEdits(rule, derived).Any(e => e.Value == "도장2" && e.RoomFinishSources!.Any(s => s.Name == "실번호")),
             "실번호가 마감값을 결정했을 때는 변경 전후 검증을 유지");
+        CheckGroups(rule, model, check);
         CheckMissing(rule.RoomUse!.Finish!, model, other, check);
 
         var localPath = Environment.GetEnvironmentVariable("SUNNY_ROOM_FINISH_RULE");
@@ -117,6 +157,54 @@ internal static class RoomFinishTests
     private static List<ValueEdit> FinishEdits(RuleSet rule, IEnumerable<ParameterRow> rows) =>
         RulePlanner.Plan(rule, rows, [], false).Edits.Where(e => e.RoomFinishSources != null).ToList();
 
+    private static void CheckGroups(RuleSet rule, string model, Action<bool, string> check)
+    {
+        foreach (var (name, level, expected) in new (string, string, string?)[]
+        {
+            ("남탈의실", "1F", "탈의실 공통"), ("Women's Locker Room", "1F", "탈의실 공통"),
+            ("탈의실", "1F", "탈의실 공통"), ("샤워실-남", "1F", "샤워실 공통"),
+            ("Shower Room [여]", "1F", "샤워실 공통"), ("샤워실 02(여)", "1F", "여자 샤워실 2"),
+            ("샤워실(남)-2", "1F", "샤워실 공통"), ("휴게실(여자)", "B1", "휴게실 공통"),
+            ("여객휴게실", "B1", null), ("휴게실(남)", "1F", null),
+            ("숙직실-1", "1F", "숙직실 공통"), ("숙직실_02", "1F", "숙직실 공통"),
+            ("숙직실3", "1F", "숙직실 공통"), ("숙직실4", "1F", null), ("숙직실12", "1F", null),
+            ("창고-1", "1F", "창고 공통"), ("창고2", "1F", "창고 공통"),
+            ("창고2", "2F", "목재"), ("물품실1", "1F", "물품실 공통"), ("물품실2", "1F", null),
+            ("사무실-42", "1F", "사무실 타일"), ("사무실-44", "1F", null),
+            ("대기실(남)2", "1F", "대기실 공통"), ("대기실(여)#3", "1F", "대기실 공통"),
+            ("Corridor", "2F", "2층 복도 전용"), ("복도", "4F", null), ("복도", "B1", null),
+            ("Stairwell", "1F", "계단 코팅"), ("계단실", "2F", "계단 코팅"), ("계단실", "3F", null),
+            ("통로", "B1", "지하 통로"), ("통로", "B2", "지하 통로"), ("통로", "1F", null),
+            ("준비실", "3F", "전층 준비실"), ("준비실", "", "전층 준비실"),
+            ("진료실(남)", "1F", null), ("진료실", "1F", null), ("상황실", "1F", null),
+            ("상황실(사무실1, 2)", "1F", "상황실 구분"),
+            ("승강기홀", "1F", "승강기홀 타일"), ("승강기홀", "2F", null), ("승강기홀", "3F", "승강기홀 타일"),
+            ("홀", "2F", "홀 코팅"), ("램프", "B1", "램프 석재"), ("램프", "1F", "램프 석재"),
+            ("램프", "3F", null), ("창고", "지붕2층", "옥상 코팅"),
+            ("경비실3", "1F", "경비실 타일"), ("경비실2", "1F", null),
+            ("전실", "2F", "전실 도장"), ("전실", "3F", null),
+            ("휴게실겸교육장", "2F", "교육장·휴게실 마감"), ("Training Room / 휴게실", "2F", "교육장·휴게실 마감"),
+            ("휴게실과 교육장", "2F", "교육장·휴게실 마감"), ("휴게실 과 교육장", "2F", "교육장·휴게실 마감"),
+            ("휴게실", "2F", null), ("교육장 및 회의실", "2F", null), ("교육장 및 휴게실", "3F", null),
+            ("회의실·창고 겸 사무실", "1F", "세 가지 용도 마감"), ("회의실/창고", "1F", null),
+            ("휴게실겸교육장", "1F", null), ("교육장(휴게실)", "1F", "부속 설명 마감"),
+            ("탈의실", "2F", "탈의·샤워 공통"), ("탈의", "2F", "탈의·샤워 공통"),
+            ("샤워실", "2F", "샤워실 전용"), ("탈의실 겸 샤워실", "2F", "탈의·샤워 공통"),
+            ("여.대기실", "2F", "여자 대기실"), ("여.숙직실", "2F", "여자 숙직실"),
+            ("숙직실.여", "2F", "여자 숙직실"), ("[여]숙직실", "2F", "여자 숙직실"),
+            ("여·숙직실", "2F", "여자 숙직실"), ("남.숙직실", "2F", null),
+            ("전기실", "1F", "전기·기계 공통"), ("기계실", "1F", "전기·기계 공통"),
+            ("전기실", "2F", null), ("기계공조실", "4F", "기계·공조 마감"),
+            ("물품실", "1F", "물품실 공통"), ("알람밸브실", "2F", null)
+        })
+        {
+            var actual = FinishEdits(rule, Room(model, name, level)).SingleOrDefault(e => e.Field == "실내재료마감-바닥");
+            check(actual?.Value == expected, $"실명 묶음과 레벨 판정 · {name} / {level}");
+        }
+        check(FinishEdits(rule, Room(model, "복도", "1F")).All(e => e.Field != "실내재료마감-바닥"),
+            "같은 우선순위에 다른 복도 범위값이 겹치면 바닥값 보류");
+    }
+
     private static void CheckMissing(RoomFinishProfile profile, string model, string other, Action<bool, string> check)
     {
         var snapshot = new ModelSnapshot { Path = model, RoomIdentityVersion = 3 };
@@ -125,6 +213,21 @@ internal static class RoomFinishTests
         Add("mech", Room(model, "Mechanical Room", "1F"));
         Add("meeting", Room(model, "회의실", "3F"));
         Add("store", Room(model, "창고", "1F", "113"));
+        Add("lockers", Room(model, "Women's Locker Room", "1F"));
+        Add("shower", Room(model, "샤워실-남", "1F"));
+        Add("rest", Room(model, "휴게실(여)", "B1"));
+        Add("duty", Room(model, "숙직실-2", "1F"));
+        Add("numbered-store", Room(model, "창고2", "1F"));
+        Add("corridor", Room(model, "Corridor", "2F"));
+        Add("stair", Room(model, "Stairwell", "2F"));
+        Add("office", Room(model, "사무실42", "1F"));
+        Add("wrong-number", Room(model, "물품실-2", "1F"));
+        Add("wrong-gender", Room(model, "진료실(남)", "1F"));
+        Add("compound", Room(model, "휴게실겸교육장", "2F"));
+        Add("compound-other", Room(model, "회의실·창고 겸 사무실", "1F"));
+        Add("compound-subset", Room(model, "교육장", "1F"));
+        Add("shorthand", Room(model, "탈의실", "2F"));
+        Add("marked-gender", Room(model, "여.숙직실", "2F"));
         Add("unplaced", Room(model, "창고", "B1층", unplaced: true));
         Add("unknown-level", Room(model, "실험실", ""));
         Add("blank", Room(model, "", "1F"));
@@ -134,6 +237,14 @@ internal static class RoomFinishTests
             report.UnnamedRooms == 1, "마감 매칭에 사용하는 화장실 동의어와 이미 확인된 실제 룸을 미확인 목록에서 제외");
         check(report.Missing.All(r => r.Row is not (9 or 12)) && report.Missing.Single(r => r.Row == 13).Reason == "대응 실명 없음",
             "마감표 층 공란은 실번호 없이 모든 층 검색, 도면명에서 보완한 층과 원본 층 구분");
+        check(report.Missing.All(r => r.Row is < 15 or > 22) &&
+            report.Missing.Single(r => r.Row == 28).Reason == "대응 실명 없음" &&
+            report.Missing.Single(r => r.Row == 31).Reason == "대응 실명 없음",
+            "실명 묶음으로 대조한 행 제외, 다른 성별과 목록에 없는 번호는 미확인 유지");
+        check(report.Missing.All(r => r.Row is not (39 or 40)) && report.Missing.Any(r => r.Row == 41),
+            "순서와 연결어만 다른 복합 실명은 미확인에서 제외하고 부속 설명이 있는 이름은 따로 대조");
+        check(report.Missing.All(r => r.Row is not (42 or 45)),
+            "병기 실명과 마침표 앞 성별이 대응하는 원본 행은 미확인에서 제외");
         check(report.Missing.Single(r => r.Row == 6).Reason == "다른 층에만 있음" &&
             report.Missing.Single(r => r.Row == 14).Reason == "층 확인 필요" &&
             report.Missing.Any(r => r.Row == 11) && models[1].SourceRows == 0, "다른 층과 층 근거 부족, 미배치 룸, 마감표가 없는 모델 구분");

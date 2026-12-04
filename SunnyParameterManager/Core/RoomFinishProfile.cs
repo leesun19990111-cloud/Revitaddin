@@ -28,7 +28,7 @@ public sealed class RoomFinishRow
 {
     public int Row { get; set; }
     public string Floor { get; set; } = "";
-    // 입력용 층을 도면명에서 보완했을 때도 역대조는 엑셀 층 셀의 원래 값을 사용한다.
+    // 도면명에서 층을 보완한 예전 데이터도 엑셀의 층 공란을 구분한다.
     public string? SourceFloor { get; set; }
     public string Number { get; set; } = "";
     public string Name { get; set; } = "";
@@ -61,15 +61,16 @@ internal sealed class RoomFinishMatcher
     private static readonly Regex LocalFloor = new(@"(?<!\d)(?:(?<sign>지하|지상|중간|중|지붕|옥탑|(?<![A-Z])[BFM])\s*)?(?<n>\d{1,2})\s*층", RegexOptions.CultureInvariant);
     private static readonly Regex EnglishFloor = new(@"(?<![\p{L}\p{N}+.-])(?:(?<sign>B|F|M)\s*0*(?<prefix>\d{1,2})(?:\s*(?:F\s*L?|S\s*L))?|0*(?<n>\d{1,2})(?:ST|ND|RD|TH)?[\s.]*?(?:F\s*L?|S\s*L))(?![\p{L}\p{N}])", RegexOptions.CultureInvariant);
     private static readonly Regex RoofFloor = new(@"(?<![A-Z0-9])(?:RO+F|R[.\s]*F)(?:[.\s]*F[.\s]*L)?(?![A-Z0-9])", RegexOptions.CultureInvariant);
-    private static readonly Regex Toilet = new(@"^(?:(?<front>남자|여자|남녀|남여|여남|남|여|MENS|WOMENS|MEN|WOMEN|MALE|FEMALE))?(?:화장실|TOILETS?|RESTROOMS?|WCS?)(?<tail>남자|여자|남녀|남여|여남|남|여|MENS|WOMENS|MEN|WOMEN|MALE|FEMALE)?$", RegexOptions.CultureInvariant);
-    private static readonly Regex NameNumber = new(@"(?<stem>.*[\p{L})])[\s#_-]*(?<n>\d+)$", RegexOptions.CultureInvariant);
     private readonly RoomFinishProfile profile;
     private readonly Dictionary<string, string> aliases = new(StringComparer.Ordinal);
     private readonly Dictionary<RoomFinishBuilding, Candidate[]> candidates = [];
     private readonly Dictionary<string, RoomFinishBuilding?> buildings = new(StringComparer.OrdinalIgnoreCase);
 
-    private sealed record NameKey(string Exact, string Stem, string Number, string Gender);
-    private sealed record Candidate(RoomFinishRow Row, NameKey Name, string Floor, HashSet<string> Numbers);
+    private sealed record Candidate(RoomFinishRow Row, RoomFinishName Name, string[] Floors, string FloorText,
+        HashSet<string> Numbers)
+    {
+        public bool AnyFloor => FloorText.Length == 0 || Floors is ["*"];
+    }
 
     internal RoomFinishMatcher(RoomFinishProfile profile)
     {
@@ -110,15 +111,15 @@ internal sealed class RoomFinishMatcher
         var building = BuildingFor(string.IsNullOrWhiteSpace(source.ProjectCentralPath) ? source.ModelPath : source.ProjectCentralPath);
         if (building == null) return false;
         var (floor, level, evidence) = RoomFloor(rows, building);
-        if (floor.Length == 0)
+        var numberRows = RoomNumberRows(rows);
+        var key = RoomFinishLabels.Name(name, aliases);
+        var indexed = CandidatesFor(building);
+        var allNumbers = numberRows.SelectMany(r => RoomNumbers(Text(r))).ToHashSet(StringComparer.Ordinal);
+        if (floor.Length == 0 && indexed.Any(c => !c.AnyFloor && NameRank(key, c.Name, c.Numbers.Overlaps(allNumbers)) > 0))
         {
             note("Revit 레벨에서 층을 확인할 수 없음");
             return false;
         }
-
-        var numberRows = RoomNumberRows(rows);
-        var key = RoomName(name);
-        var indexed = CandidatesFor(building);
 
         var withoutNumber = Pick([]);
         var same = withoutNumber;
@@ -155,7 +156,8 @@ internal sealed class RoomFinishMatcher
             // 번호를 빼도 이 필드의 값이 확정되면 Revit에서 다시 계산하는 번호는 검증 근거가 아니다.
             var needsNumber = withoutNumber.Count == 0 || withoutNumber.Any(c => c.Row.Values[i].Trim() != values[0]);
             var sources = needsNumber ? evidence.Concat(numberEvidence) : evidence;
-            propose(Fields[i], values[0], $"{building.Source} / {building.Sheet} / {cellSources} / 층 {floor}", sources.ToArray());
+            var floorDescription = floor.Length == 0 ? "공통 층" : "층 " + floor;
+            propose(Fields[i], values[0], $"{building.Source} / {building.Sheet} / {cellSources} / {floorDescription}", sources.ToArray());
             written = true;
         }
         return written;
@@ -166,7 +168,7 @@ internal sealed class RoomFinishMatcher
             if (matches.Count == 0) return [];
             var rank = matches.Max(m => m.Rank);
             var selected = matches.Where(m => m.Rank == rank).Select(m => m.Candidate).ToList();
-            if (key.Stem == "화장실" && key.Gender.Length == 0 &&
+            if (key.Gender.Length == 0 &&
                 selected[0].Name.Gender is "M" or "F" && selected.All(c => c.Name.Gender == selected[0].Name.Gender) &&
                 selected.All(c => !c.Numbers.Overlaps(numbers))) return [];
             return selected;
@@ -174,10 +176,13 @@ internal sealed class RoomFinishMatcher
         int Rank(Candidate c, HashSet<string> numbers)
         {
             var hasNumber = c.Numbers.Overlaps(numbers);
-            var floorRank = FloorRank(c, building, floor, hasNumber);
+            var floorRank = FloorRank(c, building, floor);
             if (floorRank == 0) return 0;
-            var nameRank = NameRank(key, c.Name);
-            return nameRank == 0 ? 0 : floorRank * 100 + nameRank * 10 + (hasNumber ? 1 : 0);
+            var nameRank = NameRank(key, c.Name, hasNumber);
+            if (nameRank == 0) return 0;
+            // 번호 있는 행을 기본 실명으로만 찾은 경우에는 실제 번호 또는 전체 실명 일치를 우선한다.
+            if (c.Name.Numbers.Length > 0 && key.Numbers.Length == 0 && !hasNumber) return floorRank;
+            return floorRank * 100 + nameRank * 10 + (hasNumber ? 1 : 0);
         }
     }
 
@@ -195,7 +200,7 @@ internal sealed class RoomFinishMatcher
             .Where(r => r.Scope == "인스턴스" && r.CategoryKey == RoomUsePlanner.RoomCategory)
             .GroupBy(r => r.OwnerId)
             .Where(g => !g.Any(r => r.RoomUnplaced)).Select(g => g.ToList()).ToList();
-        var rooms = new List<(NameKey Key, string Floor, string Level, string Label, HashSet<string> Numbers)>();
+        var rooms = new List<(RoomFinishName Key, string Floor, string Level, string Label, HashSet<string> Numbers)>();
         foreach (var room in placed)
         {
             var realName = One(room, r => r.Name == "실명");
@@ -203,22 +208,20 @@ internal sealed class RoomFinishMatcher
             if (Compact(label) is "" or "ND") continue;
             var (floor, level, _) = RoomFloor(room, building);
             var numbers = RoomNumberRows(room).SelectMany(r => RoomNumbers(Text(r))).ToHashSet(StringComparer.Ordinal);
-            rooms.Add((RoomName(label), floor, level, label, numbers));
+            rooms.Add((RoomFinishLabels.Name(label, aliases), floor, level, label, numbers));
         }
         var missing = new List<RoomFinishMissing>();
         foreach (var candidate in CandidatesFor(building))
         {
             // 존재 여부를 대조한다. 값이 이미 채워져 있거나 마감 후보가 충돌해도 룸이 있으면 집계하지 않는다.
-            var related = rooms.Where(r => NameRank(r.Key, candidate.Name) > 0).ToList();
-            var sourceFloor = candidate.Row.SourceFloor ?? candidate.Row.Floor;
-            if (related.Count > 0 && (string.IsNullOrWhiteSpace(sourceFloor) ||
-                related.Any(r => FloorRank(candidate, building, r.Floor, candidate.Numbers.Overlaps(r.Numbers)) > 0))) continue;
+            var related = rooms.Where(r => NameRank(r.Key, candidate.Name, candidate.Numbers.Overlaps(r.Numbers)) > 0).ToList();
+            if (related.Any(r => FloorRank(candidate, building, r.Floor) > 0)) continue;
             var reason = related.Count == 0 ? "대응 실명 없음" :
-                candidate.Floor.Length == 0 || related.Any(r => r.Floor.Length == 0) ? "층 확인 필요" : "다른 층에만 있음";
+                candidate.Floors.Length == 0 || related.Any(r => r.Floor.Length == 0) ? "층 확인 필요" : "다른 층에만 있음";
             var relatedNames = related.Select(r => $"{r.Label} [{(r.Level.Length > 0 ? r.Level : r.Floor.Length > 0 ? r.Floor : "층 미확인")}]")
                 .Distinct(StringComparer.Ordinal).ToList();
             var examples = string.Join(" · ", relatedNames.Take(5)) + (relatedNames.Count > 5 ? $" 외 {relatedNames.Count - 5}개" : "");
-            missing.Add(new(building.Source, building.Sheet, candidate.Row.Row, sourceFloor, candidate.Row.Number,
+            missing.Add(new(building.Source, building.Sheet, candidate.Row.Row, candidate.FloorText, candidate.Row.Number,
                 candidate.Row.Name, reason, examples));
         }
         return new(modelName, building.Sheet, building.Rows.Count, placed.Count, placed.Count - rooms.Count, missing,
@@ -236,9 +239,27 @@ internal sealed class RoomFinishMatcher
     private Candidate[] CandidatesFor(RoomFinishBuilding building)
     {
         if (!candidates.TryGetValue(building, out var indexed))
-            candidates[building] = indexed = building.Rows.Select(row => new Candidate(row, RoomName(row.Name),
-                Level(row.Floor), RoomNumbers(row.Number).ToHashSet(StringComparer.Ordinal))).ToArray();
+            candidates[building] = indexed = building.Rows.Select(ToCandidate).ToArray();
         return indexed;
+    }
+
+    private Candidate ToCandidate(RoomFinishRow row)
+    {
+        var name = RoomFinishLabels.Name(row.Name, aliases);
+        var sourceFloor = (row.SourceFloor ?? row.Floor).Trim();
+        var floorText = name.FloorText.Length > 0 ? name.FloorText : sourceFloor;
+        var floors = RoomFinishLabels.Floors(floorText);
+        if (floors.Length == 0)
+        {
+            var key = Level(floorText);
+            if (key.Length > 0) floors = [key];
+        }
+        else if (name.FloorText.Length > 0 && Wing.Match(sourceFloor) is { Success: true } wing)
+        {
+            var prefix = wing.Groups["wing"].Value.TrimStart('0') + "동:";
+            floors = floors.Select(f => prefix + f).ToArray();
+        }
+        return new(row, name, floors, floorText, RoomNumbers(row.Number).ToHashSet(StringComparer.Ordinal));
     }
 
     private static ParameterRow? One(IReadOnlyList<ParameterRow> rows, Func<ParameterRow, bool> find)
@@ -274,14 +295,14 @@ internal sealed class RoomFinishMatcher
         return (floor, display, evidence);
     }
 
-    private static int FloorRank(Candidate candidate, RoomFinishBuilding building, string floor, bool hasNumber)
+    private static int FloorRank(Candidate candidate, RoomFinishBuilding building, string floor)
     {
+        if (candidate.AnyFloor) return 1;
         if (floor.Length == 0) return 0;
-        if (candidate.Floor == floor) return 4;
-        if (candidate.Floor == "B?" && floor == "B1" && building.BasementLevels <= 1 ||
-            candidate.Floor == "RF" && floor == "RF1" || candidate.Floor == "PH" && floor == "PH1") return 3;
-        if (candidate.Floor == "*" || candidate.Row.Floor.Length == 0 && building.SingleFloor && floor == "F1") return 2;
-        return candidate.Row.Floor.Length == 0 && hasNumber ? 1 : 0;
+        if (candidate.Floors.Contains(floor)) return candidate.Floors.Length == 1 ? 4 : 3;
+        if (floor == "B1" && building.BasementLevels <= 1 && candidate.Floors.Contains("B?") ||
+            floor == "RF1" && candidate.Floors.Contains("RF") || floor == "PH1" && candidate.Floors.Contains("PH")) return 2;
+        return 0;
     }
 
     private RoomFinishBuilding? FindBuilding(string file)
@@ -305,38 +326,21 @@ internal sealed class RoomFinishMatcher
         return byName.Count == 1 ? byName[0] : null;
     }
 
-    private NameKey RoomName(string value)
+    private static int NameRank(RoomFinishName requested, RoomFinishName source, bool hasNumber)
     {
-        var txt = value.Normalize(NormalizationForm.FormKC).ToUpperInvariant().Trim();
-        var exact = Compact(txt);
-        var numbered = NameNumber.Match(txt);
-        var n = numbered.Success ? numbered.Groups["n"].Value.TrimStart('0') : "";
-        var stem = Compact(numbered.Success ? numbered.Groups["stem"].Value : txt);
-        var toilet = Toilet.Match(stem);
-        if (toilet.Success)
-        {
-            var gender = toilet.Groups["front"].Success ? toilet.Groups["front"].Value : toilet.Groups["tail"].Value;
-            return new(exact, "화장실", n, gender switch
-            {
-                "남" or "남자" or "MEN" or "MENS" or "MALE" => "M",
-                "여" or "여자" or "WOMEN" or "WOMENS" or "FEMALE" => "F",
-                "남녀" or "남여" or "여남" => "*",
-                _ => ""
-            });
-        }
-        return new(exact, aliases.GetValueOrDefault(stem, stem), n, "");
-    }
-
-    private static int NameRank(NameKey requested, NameKey source)
-    {
-        if (requested.Exact == source.Exact) return 5;
-        if (requested.Stem != source.Stem || requested.Number.Length > 0 && source.Number.Length > 0 && requested.Number != source.Number)
-            return 0;
-        if ((requested.Gender is "F" or "M") && (source.Gender is "F" or "M") && source.Gender != requested.Gender)
-            return 0;
-        if (source.Gender == requested.Gender && source.Number == requested.Number) return 4;
-        if (source.Gender == "*" || source.Gender.Length == 0) return 3;
-        return 2;
+        var exact = requested.Exact == source.Exact && requested.Numbers.SequenceEqual(source.Numbers);
+        var same = requested.Stem == source.Stem;
+        if (!same && !exact && !source.ListedRooms.Contains(requested.Stem)) return 0;
+        if (requested.Gender is "F" or "M" && source.Gender is "F" or "M" && requested.Gender != source.Gender) return 0;
+        if (source.Numbers.Length > 0 && requested.Numbers.Length > 0 &&
+            !requested.Numbers.Intersect(source.Numbers).Any()) return 0;
+        if (exact) return 9;
+        if (!same) return 1;
+        // 실명에 번호가 없으면 같은 기본 이름은 대조하되, 번호 없는 원본과 확인된 도면 실번호가 우선한다.
+        if (source.Numbers.Length > 0 && requested.Numbers.Length == 0 && !hasNumber) return 1;
+        var numberRank = source.Numbers.Length == 1 ? 6 : source.Numbers.Length > 1 ? 3 : 0;
+        var genderRank = source.Gender == requested.Gender ? 3 : source.Gender == "*" || source.Gender.Length == 0 ? 2 : 1;
+        return numberRank + genderRank;
     }
 
     internal static string Level(string text)
@@ -374,6 +378,5 @@ internal sealed class RoomFinishMatcher
         .Select(Compact).Where(s => s.Length >= 2 && s != "ND");
     private static string Text(ParameterRow? row) => row?.HasValue == true
         ? (string.IsNullOrWhiteSpace(row.Display) ? row.Raw : row.Display).Trim() : "";
-    private static string Compact(string value) => string.Concat(value.Normalize(NormalizationForm.FormKC)
-        .ToUpperInvariant().Where(char.IsLetterOrDigit));
+    private static string Compact(string value) => RoomFinishLabels.Compact(value);
 }
