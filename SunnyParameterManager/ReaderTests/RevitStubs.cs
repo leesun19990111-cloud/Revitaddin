@@ -5,7 +5,7 @@ namespace Autodesk.Revit.DB
  public enum CategoryType { Model, Annotation, Internal }
  public enum ViewType { Undefined, FloorPlan, CeilingPlan, Elevation, Section, Detail, DraftingView, Legend, Schedule, ThreeD, DrawingSheet, Internal, ProjectBrowser, SystemBrowser }
  public enum StorageType { String, Integer, Double, ElementId }
- public enum BuiltInParameter { ELEM_PARTITION_PARAM = -1002053, IFC_EXPORT_ELEMENT_TYPE_AS = -1019015, IFC_EXPORT_ELEMENT_AS = -1019014, ROOM_NAME = -1006900, ROOM_NUMBER = -1006901, ROOM_LEVEL_ID = -1006916, BASEPOINT_NORTHSOUTH_PARAM = -1150191, BASEPOINT_EASTWEST_PARAM = -1150192, BASEPOINT_ELEVATION_PARAM = -1150193, BASEPOINT_ANGLETON_PARAM = -1150194 }
+ public enum BuiltInParameter { ELEM_PARTITION_PARAM = -1002053, IFC_EXPORT_ELEMENT_TYPE_AS = -1019015, IFC_EXPORT_ELEMENT_AS = -1019014, ROOM_NAME = -1006900, ROOM_NUMBER = -1006901, ROOM_LEVEL_ID = -1006916, ROOM_OCCUPANCY = -1006907, SYMBOL_NAME_PARAM = -1002001, ALL_MODEL_TYPE_NAME = -1002002, BASEPOINT_NORTHSOUTH_PARAM = -1150191, BASEPOINT_EASTWEST_PARAM = -1150192, BASEPOINT_ELEVATION_PARAM = -1150193, BASEPOINT_ANGLETON_PARAM = -1150194 }
  public enum BuiltInCategory { OST_Rooms = -2000160, OST_LegendComponents = -2000575, OST_PreviewLegendComponents = -2000576 }
  public enum WorksetKind { UserWorkset }
  public enum CheckoutStatus { NotOwned, OwnedByOtherUser }
@@ -13,7 +13,7 @@ namespace Autodesk.Revit.DB
  public static class GroupTypeId { public static ForgeTypeId IdentityData { get; } = new("identity"); }
  public static class UnitTypeId { public static ForgeTypeId Millimeters { get; } = new("mm"); public static ForgeTypeId Meters { get; } = new("m"); }
  public sealed record ElementId(long Value) { public static ElementId InvalidElementId { get; } = new(-1); }
- public sealed record ForgeTypeId(string TypeId);
+ public sealed record ForgeTypeId(string TypeId) : IDisposable { public void Dispose() { } }
  public static class SpecTypeId
  {
   public static ForgeTypeId Length { get; } = new("length");
@@ -21,6 +21,12 @@ namespace Autodesk.Revit.DB
   public static class Boolean { public static ForgeTypeId YesNo { get; } = new("bool"); }
   public static class Int { public static ForgeTypeId Integer { get; } = new("int"); }
   public static class Reference { public static ForgeTypeId Material { get; } = new("material"); }
+  public static class String
+  {
+   public static ForgeTypeId Text { get; } = new("text");
+   public static ForgeTypeId MultilineText { get; } = new("multiline");
+   public static ForgeTypeId Url { get; } = new("url");
+  }
  }
  public class Definition { public string Name { get; set; } = "뷰 구분-1"; public ForgeTypeId Spec { get; set; } = new("text"); public ForgeTypeId Group { get; set; } = new("other"); public ForgeTypeId GetDataType() => Spec; public ForgeTypeId GetGroupTypeId() => Group; }
  public class InternalDefinition : Definition { public bool VariesAcrossGroups { get; set; } }
@@ -51,6 +57,8 @@ namespace Autodesk.Revit.DB
   public List<ElementId> MaterialIds { get; } = []; public List<ElementId> PaintMaterialIds { get; } = [];
   public ICollection<ElementId> GetMaterialIds(bool returnPaintMaterials) => returnPaintMaterials ? PaintMaterialIds : MaterialIds;
   public ElementId GetTypeId() => TypeId;
+  public ElementId LevelId { get; set; } = ElementId.InvalidElementId;
+  public IList<Parameter> GetOrderedParameters() => Parameters;
   public WorksetId WorksetId { get; set; } = new(1);
   public IList<Parameter> GetParameters(string name) => Parameters.Where(p => p.Definition.Name == name).ToList();
   public Parameter? get_Parameter(BuiltInParameter id) => Parameters.SingleOrDefault(p => p.Id.Value == (long)id);
@@ -135,6 +143,10 @@ namespace Autodesk.Revit.DB
  public sealed class Workset { public string Name { get; set; } = "작업세트"; public Guid UniqueId { get; } = Guid.NewGuid(); public WorksetId Id { get; set; } = new(1); }
  public sealed class WorksetTable(List<Workset> items) { public Workset? GetWorkset(WorksetId id) => items.FirstOrDefault(w => w.Id == id) ?? new(); }
  public sealed class FilteredWorksetCollector(Document doc) : List<Workset>(doc.Worksets) { public FilteredWorksetCollector OfKind(WorksetKind kind) => this; }
+}
+namespace Autodesk.Revit.DB.Architecture
+{
+ public sealed class Room : Autodesk.Revit.DB.SpatialElement { public string Number { get; set; } = ""; }
 }
 namespace SunnyParameterManager.Bridge
 {

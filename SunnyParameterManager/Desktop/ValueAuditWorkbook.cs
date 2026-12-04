@@ -64,20 +64,25 @@ public static class ValueAuditWorkbook
                         .ThenBy(h => h.Name, DisplayOrder)
                         .ThenBy(h => h.OwnerKey, StringComparer.Ordinal)
                         .ThenBy(h => h.FieldKey, StringComparer.Ordinal).ToArray() ?? [];
-                using var writer = Start(zip, i + 2, [19, 22, 42, 18, 27, 61, 21, 34, 34, 68], 3);
+                var showCount = d.Model.Data?.NdScope == NdAuditScope.ModelTypes;
+                int[] widths = [19, 22, 42, 18, 27, 61, 21, 34, 34, 68];
+                using var writer = Start(zip, i + 2, showCount ? [.. widths, 12] : widths, 3);
                 Row(writer, 1, ["← 모델 요약", d.Model.Name], link: true);
                 Row(writer, 2, [d.Model.Status, d.Model.Issue.Length > 0 ? d.Model.Issue : d.Model.Data?.Issues.FirstOrDefault() ??
-                    (d.Count == 0 ? "조회 범위에서 일치하는 값 없음" : $"객체 {d.Model.ObjectCount:N0}개 · 발견 {d.Model.HitCount:N0}건"),
+                    (d.Model.Data is { OutOfScope: true } ? "파일명의 모델 구분이 검토 범위 밖입니다." :
+                        d.Count == 0 ? "조회 범위에서 일치하는 값 없음" : $"객체 {d.Model.ObjectCount:N0}개 · 발견 {d.Model.HitCount:N0}건"),
                     "조회 범위는 ‘조회 상태’ 시트에서 확인"], wrap: 1);
-                Row(writer, 3, ["구분", "카테고리", "객체명 · 상위 대상", "요소 ID", "발견 항목", "원본 값",
-                    "일치 구분", "위치 · 사용", "항목 식별자", "대상 설명"], header: true);
+                object?[] headers = ["구분", "카테고리", "객체명 · 상위 대상", "요소 ID", "발견 항목", "원본 값",
+                    "일치 구분", "위치 · 사용", "항목 식별자", "대상 설명"];
+                Row(writer, 3, showCount ? [.. headers, "개수"] : headers, header: true);
                 for (int j = 0; j < d.Count; j++)
                 {
                     var h = sortedHits[d.Offset + j];
-                    Row(writer, j + 4, [h.Kind, h.Category, h.Name, h.ElementId, h.Field, h.Value, h.MatchKind, h.Context, h.FieldKey, h.Description],
+                    object?[] cells = [h.Kind, h.Category, h.Name, h.ElementId, h.Field, h.Value, h.MatchKind, h.Context, h.FieldKey, h.Description];
+                    Row(writer, j + 4, showCount ? [.. cells, h.PlacementCount] : cells,
                         problem: 5, wrap: 5, secondWrap: 9);
                 }
-                End(writer, $"A3:J{d.Count + 3}", [("A1", Summary, "A1")]);
+                End(writer, $"A3:{(showCount ? "K" : "J")}{d.Count + 3}", [("A1", Summary, "A1")]);
             }
             using (var writer = Start(zip, details.Count + 2, [50, 43, 17, 92], 2))
             {

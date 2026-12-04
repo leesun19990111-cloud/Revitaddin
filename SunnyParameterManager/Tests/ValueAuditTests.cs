@@ -14,6 +14,19 @@ internal static class ValueAuditTests
         check(settings.UsesPlacedModelScope && new ValueAuditProfile { SearchText = "nd" }.UsesPlacedModelScope &&
             !new ValueAuditProfile { SearchText = "Window" }.UsesPlacedModelScope,
             "기존 ND 룰셋만 배치 요소 범위를 자동으로 사용");
+        check(NdAuditFields.Scope(@"A:\모델\CJU-1A001-1-신관제탑-SP.rvt") == NdAuditScope.Rooms &&
+            new[] { "모델-SA(확충).rvt", "모델_A.rvt", "모델-S.rvt", "모델-EX_P95_LTY.rvt" }
+                .All(p => NdAuditFields.Scope(p) == NdAuditScope.ModelTypes) &&
+            NdAuditFields.Scope("중간검토-ARC.rvt") == NdAuditScope.Unsupported,
+            "실제 중앙파일명의 SP·SA·A·S·EX 구분과 미지원 파일 구분");
+        check(NdAuditFields.Field(NdAuditScope.Rooms, "기존실번호") == "기존 실번호" &&
+            NdAuditFields.Field(NdAuditScope.Rooms, "점유") == "점유" &&
+            NdAuditFields.Field(NdAuditScope.Rooms, "조치 주체") == null &&
+            NdAuditFields.Field(NdAuditScope.ModelTypes, "조치 주체") == "조치 주체" &&
+            NdAuditFields.Field(NdAuditScope.ModelTypes, "조치 일자 및 내용") == "조치 일자 및 내용" &&
+            NdAuditFields.Field(NdAuditScope.ModelTypes, "실명") == null &&
+            new ValueAuditModel { Data = new() { NdScope = NdAuditScope.Unsupported } } is { Status: "대상 제외", HitCount: null },
+            "SP와 건축·구조·외장 허용 항목, 대상 제외와 0건 구분");
         check(new[] { "standard", "foundatio", "IfcWindow", "IfcWindw", "landscape", "wind", "damand factor",
               "Demand factor", "Send", "STANDARD", "ND01", "창호ND", "ND𐐀", "ND\u0301" }.All(value => !settings.Matches(value)),
               "ND 검토는 단어와 숫자 코드 내부의 ND를 제외");
@@ -115,6 +128,21 @@ internal static class ValueAuditTests
                 "조회 완료 상태와 별도로 의도적으로 제한한 일람표 검사 범위 기록");
             var export = Environment.GetEnvironmentVariable("SUNNY_VALUE_AUDIT_TEST_BOOK");
             if (!string.IsNullOrWhiteSpace(export)) File.Copy(path, export, false);
+
+            var building = new ValueAuditModel
+            {
+                Name = "테스트-SA.rvt", Data = new()
+                {
+                    NdScope = NdAuditScope.ModelTypes,
+                    Hits = [new("element:1", "인스턴스", "벽", "벽 유형", "1", "action", "조치 주체", "ND", "값 전체", "")
+                        { PlacementCount = 3 }]
+                }
+            };
+            using var scopedZip = ZipFile.OpenRead(ValueAuditWorkbook.Save(Path.Combine(tmp, "모델별 검토.xlsx"), [building]));
+            using var entry = scopedZip.GetEntry("xl/worksheets/sheet2.xml")!.Open();
+            var scoped = XDocument.Load(entry);
+            check(Cell(scoped, "K3").Value == "개수" && Cell(scoped, "K4").Value == "3" &&
+                (string?)Cell(scoped, "K4").Attribute("t") == "n", "건축·구조·외장 ND 보고서에 유형 배치 수를 숫자로 기록");
         }
         finally { Directory.Delete(tmp, true); }
     }

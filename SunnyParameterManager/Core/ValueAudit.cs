@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 
 namespace SunnyParameterManager.Core;
 
@@ -49,13 +50,58 @@ public sealed class ValueAuditProfile
     }
 }
 
+public enum NdAuditScope { Unsupported, Rooms, ModelTypes }
+
+public static class NdAuditFields
+{
+    private static readonly Regex Discipline = new(@"(?:^|[-_ .])(?<role>SP|SA|EX|S|A)(?=$|[-_ .(])",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Dictionary<string, string> RoomFields = Aliases(
+        [.. RoomReviewRules.Fields, "이름", "계약번호", "점유"], ("기존실번호", "기존 실번호"));
+    private static readonly Dictionary<string, string> ModelFields = Aliases(
+        ["유형명", "개수", "다음으로 IFC로 내보내기", "작업세트", "공항코드", "건축물번호", "제작근거", "제작정보",
+         "IsExternal", "층", "KBIMS-부위코드", "조달청표준공사코드", "재료명", "업체명", "계약번호",
+         "조치 일자 및 내용", "조치 주체"],
+        ("다음으로IFC내보내기", "다음으로 IFC로 내보내기"), ("다음으로 IFC 내보내기", "다음으로 IFC로 내보내기"),
+        ("제작 근거", "제작근거"), ("제작 정보", "제작정보"), ("계약 번호", "계약번호"), ("건축물 번호", "건축물번호"),
+        ("조치일자 및 내용", "조치 일자 및 내용"), ("조치주체", "조치 주체"));
+
+    public static NdAuditScope Scope(string path)
+    {
+        var name = Path.GetFileNameWithoutExtension(path.Replace('\\', '/'));
+        var matches = Discipline.Matches(name);
+        if (matches.Count == 0) return NdAuditScope.Unsupported;
+        return matches[^1].Groups["role"].Value.Equals("SP", StringComparison.OrdinalIgnoreCase)
+            ? NdAuditScope.Rooms : NdAuditScope.ModelTypes;
+    }
+
+    public static string? Field(NdAuditScope scope, string name) => scope switch
+    {
+        NdAuditScope.Rooms => RoomFields.GetValueOrDefault(name),
+        NdAuditScope.ModelTypes => ModelFields.GetValueOrDefault(name),
+        _ => null
+    };
+
+    private static Dictionary<string, string> Aliases(string[] names, params (string Name, string Canonical)[] alternatives)
+    {
+        var fields = names.ToDictionary(name => name, name => name, StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, canonical) in alternatives) fields.Add(name, canonical);
+        return fields;
+    }
+}
+
 public sealed record ValueAuditHit(string OwnerKey, string Kind, string Category, string Name, string ElementId,
-    string FieldKey, string Field, string Value, string MatchKind, string Context, string Description = "");
+    string FieldKey, string Field, string Value, string MatchKind, string Context, string Description = "")
+{
+    public int? PlacementCount { get; init; }
+}
 
 public sealed record ValueAuditLink(string Path, string Name, string Issue = "");
 
 public sealed class ValueAuditSnapshot
 {
+    public NdAuditScope? NdScope { get; set; }
+    [JsonIgnore] public bool OutOfScope => NdScope == NdAuditScope.Unsupported;
     public List<ValueAuditHit> Hits { get; set; } = [];
     public List<ValueAuditLink> Links { get; set; } = [];
     public List<string> Issues { get; set; } = [];
@@ -70,10 +116,10 @@ public sealed class ValueAuditModel
     public HashSet<string> Parents { get; } = new(StringComparer.OrdinalIgnoreCase);
     public ValueAuditSnapshot? Data { get; set; }
     public string Issue { get; set; } = "";
-    public string Status => Data != null ? (Data.Issues.Count == 0 ? "완료" : "일부 조회")
+    public string Status => Data != null ? (Data.OutOfScope ? "대상 제외" : Data.Issues.Count == 0 ? "완료" : "일부 조회")
         : Issue.Length == 0 ? "미조회" : "조회 불가";
     public string Connection => string.Join(" · ", (Selected ? new[] { "선택 모델" } : Array.Empty<string>())
         .Concat(Parents.Order(StringComparer.OrdinalIgnoreCase).Select(name => name + "에서 연결")));
-    public int? ObjectCount => Data?.Hits.Select(h => h.OwnerKey).Distinct(StringComparer.Ordinal).Count();
-    public int? HitCount => Data?.Hits.Count;
+    public int? ObjectCount => Data is { OutOfScope: false } data ? data.Hits.Select(h => h.OwnerKey).Distinct(StringComparer.Ordinal).Count() : null;
+    public int? HitCount => Data is { OutOfScope: false } data ? data.Hits.Count : null;
 }
