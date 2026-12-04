@@ -26,8 +26,8 @@ internal static class RoomFinishTests
                                 Row(4, "1층", "화장실(남, 여)", "1층 타일"),
                                 Row(5, "2층", "화장실(남, 여)", "2층 타일"),
                                 Row(6, "2층", "기계실", "에폭시"),
-                                Row(7, "3층", "회의실", "도장1"),
-                                Row(8, "3층", "회의실", "도장2"),
+                                Row(7, "3층", "회의실", "도장1", "301"),
+                                Row(8, "3층", "회의실", "도장2", "302"),
                                 Row(9, "", "창고", "목재", "112"),
                                 Row(10, "지붕", "창고", "옥상 코팅"),
                                 Row(11, "지하1층", "창고", "지하 도장")
@@ -68,6 +68,21 @@ internal static class RoomFinishTests
         check(FinishEdits(rule, Room(model, "창고", "ROOOF.FL GL+62,050")).Any(e => e.Value == "옥상 코팅") &&
             FinishEdits(rule, Room(model, "창고", "B1층")).Any(e => e.Value == "지하 도장"),
             "실모델의 지붕층 영문 표기와 지하층 혼합 표기 인식");
+        var exact = Room(model, "화장실(여)", "2F", "003")
+            .Append(Field(model, false, "기존 실번호", "102")).Append(Field(model, false, "실번호", "CF01002")).ToList();
+        check(FinishEdits(rule, exact).Count == 3 && FinishEdits(rule, exact).All(e =>
+            e.RoomFinishSources!.Select(s => s.Name).SequenceEqual(["레벨"])),
+            "같은 층·실명으로 확정된 마감은 자동 계산 실번호를 재검증하지 않음");
+        var numbered = Room(model, "회의실", "3F", "302")
+            .Append(Field(model, false, "기존 실번호", "301")).Append(Field(model, false, "실번호", "CF03002")).ToList();
+        var selected = FinishEdits(rule, numbered);
+        var floor = selected.Single(e => e.Field == "실내재료마감-바닥");
+        check(floor.Value == "도장1" && floor.RoomFinishSources!.Select(s => s.Name).SequenceEqual(["레벨", "기존 실번호"]) &&
+            selected.Where(e => e.Field != floor.Field).All(e => e.RoomFinishSources!.Select(s => s.Name).SequenceEqual(["레벨"])),
+            "서로 다른 마감은 도면의 기존 실번호로 선택하고 동일한 마감의 검증 근거에서 번호를 제외");
+        var derived = Room(model, "회의실", "3F").Append(Field(model, false, "실번호", "302"));
+        check(FinishEdits(rule, derived).Any(e => e.Value == "도장2" && e.RoomFinishSources!.Any(s => s.Name == "실번호")),
+            "실번호가 마감값을 결정했을 때는 변경 전후 검증을 유지");
 
         var localPath = Environment.GetEnvironmentVariable("SUNNY_ROOM_FINISH_RULE");
         if (!string.IsNullOrWhiteSpace(localPath))

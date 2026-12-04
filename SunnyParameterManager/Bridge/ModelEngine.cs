@@ -557,7 +557,7 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
                 current.Name != source.Name || current.ParameterKey != source.ParameterKey || current.RoomUnplaced ||
                 current.Storage != source.Storage || current.DataType != source.DataType || current.HasValue != source.HasValue ||
                 current.Raw != source.Raw || current.Display != source.Display)
-                throw new InvalidOperationException($"{source.ElementId} / {source.Name}: 룸 마감 판정 근거가 바뀌었습니다. 다시 조회하세요.");
+                throw new InvalidOperationException($"{source.ElementId} / {source.Name}: 마감값을 결정한 근거가 바뀌었습니다. 조회 당시 '{source.ValueLabel}' → 현재 '{current?.ValueLabel ?? "(조회 불가)"}'. 다시 조회하세요.");
         }
     }
     private sealed class NoWait : ICentralLockedCallback { public bool ShouldWaitForLockAvailability() => false; }

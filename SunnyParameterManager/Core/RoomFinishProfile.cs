@@ -119,29 +119,32 @@ internal sealed class RoomFinishMatcher
         if (floor == "B?" && building.BasementLevels == 1) floor = "B1";
         var numberRows = new[] { One(r => r.Name == "기존 실번호"), One(r => r.ParameterKey == GuardhouseRoomRules.NumberKey),
             One(r => r.Name == "실번호") }.OfType<ParameterRow>().ToList();
-        var roomNumbers = numberRows.SelectMany(r => RoomNumbers(Text(r))).ToHashSet(StringComparer.Ordinal);
         var key = RoomName(name);
         if (!candidates.TryGetValue(building, out var indexed))
             candidates[building] = indexed = building.Rows.Select(row => new Candidate(row, RoomName(row.Name),
                 Level(row.Floor), RoomNumbers(row.Number).ToHashSet(StringComparer.Ordinal))).ToArray();
 
-        var matches = indexed.Select(c => (Candidate: c, Rank: Rank(c)))
-            .Where(m => m.Rank > 0).ToList();
-        if (matches.Count == 0)
+        var withoutNumber = Pick([]);
+        var same = withoutNumber;
+        var numberEvidence = new List<ParameterRow>();
+        if (withoutNumber.Count != 1)
         {
-            note($"{building.Sheet} / 레벨 '{Text(level)}' / 같은 층의 대응 실명 없음");
+            foreach (var number in numberRows)
+            {
+                numberEvidence.Add(number);
+                var numbers = RoomNumbers(Text(number)).ToHashSet(StringComparer.Ordinal);
+                if (numbers.Count == 0) continue;
+                var numbered = Pick(numbers);
+                if (numbered.Count == 0 || numbered.SequenceEqual(withoutNumber)) continue;
+                same = numbered;
+                break;
+            }
+        }
+        if (same.Count == 0)
+        {
+            note($"{building.Sheet} / 레벨 '{Text(level)}' / 같은 층에서 확인되는 대응 실명·실번호 없음");
             return false;
         }
-        var best = matches.Max(m => m.Rank);
-        var same = matches.Where(m => m.Rank == best).Select(m => m.Candidate).ToList();
-        if (key.Stem == "화장실" && key.Gender.Length == 0 &&
-            same.Select(c => c.Name.Gender).Distinct().Count() == 1 && same[0].Name.Gender is "M" or "F" &&
-            same.All(c => !c.Numbers.Overlaps(roomNumbers)))
-        {
-            note($"{building.Sheet} / {name}: 성별이 지정된 마감표 행만 있고 대응 실번호를 확인할 수 없음");
-            return false;
-        }
-        evidence.AddRange(numberRows);
         var written = false;
         for (int i = 0; i < Fields.Length; i++)
         {
@@ -153,7 +156,10 @@ internal sealed class RoomFinishMatcher
             }
             if (values[0].Length == 0) continue;
             var cellSources = string.Join(", ", same.Take(4).Select(c => $"{c.Row.Row}행 {c.Row.Name}"));
-            propose(Fields[i], values[0], $"{building.Source} / {building.Sheet} / {cellSources} / 층 {floor}", evidence.ToArray());
+            // 번호를 빼도 이 필드의 값이 확정되면 Revit에서 다시 계산하는 번호는 검증 근거가 아니다.
+            var needsNumber = withoutNumber.Count == 0 || withoutNumber.Any(c => c.Row.Values[i].Trim() != values[0]);
+            var sources = needsNumber ? evidence.Concat(numberEvidence) : evidence;
+            propose(Fields[i], values[0], $"{building.Source} / {building.Sheet} / {cellSources} / 층 {floor}", sources.ToArray());
             written = true;
         }
         return written;
@@ -163,9 +169,20 @@ internal sealed class RoomFinishMatcher
             var found = rows.Where(find).Take(2).ToList();
             return found.Count == 1 ? found[0] : null;
         }
-        int Rank(Candidate c)
+        List<Candidate> Pick(HashSet<string> numbers)
         {
-            var hasNumber = c.Numbers.Overlaps(roomNumbers);
+            var matches = indexed.Select(c => (Candidate: c, Rank: Rank(c, numbers))).Where(m => m.Rank > 0).ToList();
+            if (matches.Count == 0) return [];
+            var rank = matches.Max(m => m.Rank);
+            var selected = matches.Where(m => m.Rank == rank).Select(m => m.Candidate).ToList();
+            if (key.Stem == "화장실" && key.Gender.Length == 0 &&
+                selected[0].Name.Gender is "M" or "F" && selected.All(c => c.Name.Gender == selected[0].Name.Gender) &&
+                selected.All(c => !c.Numbers.Overlaps(numbers))) return [];
+            return selected;
+        }
+        int Rank(Candidate c, HashSet<string> numbers)
+        {
+            var hasNumber = c.Numbers.Overlaps(numbers);
             int floorRank = c.Floor == floor ? 4 :
                 c.Floor == "B?" && floor == "B1" && building.BasementLevels <= 1 ||
                 c.Floor == "RF" && floor == "RF1" || c.Floor == "PH" && floor == "PH1" ? 3 :
