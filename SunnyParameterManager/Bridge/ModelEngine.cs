@@ -19,6 +19,7 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
         bool locked = false, preserve = false;
         bool editingStarted = false;
         int restoredStairNames = 0;
+        int restoredRoomNumbers = 0;
         int transferredDefinitions = 0;
         var result = new Response { Id = req.Id };
         var removingLinks = req.Operation == "링크 삭제";
@@ -235,6 +236,7 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
                     req.CleanupRules ?? throw new InvalidOperationException("유형 정리 룰셋이 적용 요청에 없습니다. 룰셋을 다시 불러와 검토하세요.")).Select(w => new WriteAction(w.Set, w.Verify)).ToList();
                 else writes = PrepareAll(app, doc, reader, req.Edits);
                 var stairNames = removingLinks || transferring ? [] : StairTypeNames.Capture(doc, req.Edits);
+                var finishRoomNumbers = CaptureFinishRoomNumbers(doc, req.Edits);
                 var roomNumbers = req.Edits.Where(e => e.GuardhouseRoomSources != null && e.Mode == "입력" &&
                     e.Original.Scope == "인스턴스" && e.Original.CategoryKey == RoomUsePlanner.RoomCategory &&
                     e.Original.ParameterKey == GuardhouseRoomRules.NumberKey && e.Value == "001")
@@ -261,6 +263,8 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
                             throw new InvalidOperationException("작업 중 Revit 모델 오류가 발생하여 이번 묶음을 취소합니다. 오류 창에서 결합 해제·요소 삭제 등을 선택했더라도 이 작업으로 저장하지 않습니다.\n" + diagnostics.Details + "\n원본에서 문제 요소를 검토한 뒤 다시 조회하세요.");
                         restoredStairNames = StairTypeNames.Restore(doc, stairNames);
                         if (diagnostics.HasErrors) throw new InvalidOperationException("계단 유형 이름 보존 중 Revit 오류가 발생하여 이번 묶음을 취소합니다.\n" + diagnostics.Details);
+                        restoredRoomNumbers = RestoreFinishRoomNumbers(doc, finishRoomNumbers);
+                        if (diagnostics.HasErrors) throw new InvalidOperationException("기존 실번호 보존 중 Revit 오류가 발생하여 이번 묶음을 취소합니다.\n" + diagnostics.Details);
                         foreach (var w in writes) w.Verify();
                         if (group.Assimilate() != TransactionStatus.Committed) throw new InvalidOperationException("편집 묶음을 확정하지 못했습니다.");
                     }
@@ -297,6 +301,7 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
                 if (deletingRooms)
                     result.Message += $"\n미배치 룸 {req.Edits.Count(e => e.DeleteUnplacedRoom):N0}개를 모델에서 삭제했습니다.";
                 if (restoredStairNames > 0) result.Message += $"\n매개변수 확정 중 재생성된 계단진행 유형 {restoredStairNames:N0}개의 이름을 승인한 이름으로 보존하고 재검증했습니다.";
+                if (restoredRoomNumbers > 0) result.Message += $"\n마감만 변경한 룸에서 자동 재계산된 실번호 {restoredRoomNumbers:N0}개를 원래 값으로 복원하고 재검증했습니다.";
                 if (removingLinks) result.Message = $"링크 정의·가져오기 완전 제거 및 승인한 종속 요소 삭제: 총 {result.Applied:N0}개. 외부 원본 파일은 변경하지 않았습니다.\n" + result.Message;
                 if (transferring) result.Message = $"기준 모델의 프로젝트 매개변수 정의 {result.Applied:N0}개를 카테고리 연결과 함께 추가했습니다. 값은 복사하지 않았습니다.\n" + result.Message;
                 Step(doc.IsWorkshared ? "중앙 동기화·소유권 반환 완료" : "저장 완료");
@@ -542,6 +547,70 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
             current.Name != source.Name || current.DataType != source.DataType || current.Storage != source.Storage ||
             current.HasValue != source.HasValue || current.Raw != source.Raw)
             throw new InvalidOperationException($"{source.ElementId} · 판정 기준 실명이 바뀌었습니다. 다시 조회하고 룰셋을 검토하세요.");
+    }
+
+    private sealed record FinishRoomNumber(string OwnerId, string ElementId, ElementId ParameterId, string Value);
+
+    private static List<FinishRoomNumber> CaptureFinishRoomNumbers(Document doc, IReadOnlyList<ValueEdit> edits)
+    {
+        var numbers = new List<FinishRoomNumber>();
+        foreach (var room in edits.Where(e => e.Original.CategoryKey == RoomUsePlanner.RoomCategory)
+                     .GroupBy(e => e.Original.OwnerId))
+        {
+            if (room.Any(e => e.RoomFinishSources == null)) continue;
+            var owner = doc.GetElement(room.Key);
+            if (owner?.Category?.Id.Value != (long)BuiltInCategory.OST_Rooms) continue;
+            foreach (var parameter in owner.GetParameters("실번호"))
+                if (parameter.StorageType == StorageType.String)
+                    numbers.Add(new(owner.UniqueId, owner.Id.Value.ToString(Invariant), parameter.Id, parameter.AsString() ?? ""));
+        }
+        return numbers;
+    }
+
+    private static int RestoreFinishRoomNumbers(Document doc, IReadOnlyList<FinishRoomNumber> before)
+    {
+        var changed = before.Where(n => (Find(n).AsString() ?? "") != n.Value).ToList();
+        if (changed.Count == 0) return 0;
+
+        // 별도 작업용 Revit에 설치된 Sunny Tools의 공개 설정을 복원 트랜잭션 동안에만 바꾼다.
+        // 실행 중 메모리의 설정이며 사용자 설정 파일과 Revit 업데이터 등록을 바꾸지 않는다.
+        var settingsType = AppDomain.CurrentDomain.GetAssemblies().Where(a => a.GetName().Name == "WallSplitter")
+            .Select(a => a.GetType("WallSplitter.ParamCombineSettings")).FirstOrDefault(t => t != null);
+        var settings = settingsType?.GetProperty("Current")?.GetValue(null);
+        var autoUpdate = settingsType?.GetProperty("AutoUpdate");
+        var resetAutoUpdate = settings != null && autoUpdate?.CanWrite == true && autoUpdate.GetValue(settings) is true;
+        try
+        {
+            if (resetAutoUpdate) autoUpdate!.SetValue(settings, false);
+            using var tx = new Transaction(doc, "마감만 변경한 룸의 실번호 보존");
+            if (tx.Start() != TransactionStatus.Started)
+                throw new InvalidOperationException("기존 실번호 복원을 시작할 수 없습니다.");
+            tx.SetFailureHandlingOptions(tx.GetFailureHandlingOptions().SetForcedModalHandling(true));
+            foreach (var number in changed)
+            {
+                var parameter = Find(number);
+                if (parameter.IsReadOnly || !parameter.Set(number.Value))
+                    throw new InvalidOperationException($"{number.ElementId} / 실번호: 기존 값을 복원할 수 없습니다.");
+            }
+            if (tx.Commit() != TransactionStatus.Committed)
+                throw new InvalidOperationException("Revit에서 기존 실번호 복원을 확정하지 못했습니다.");
+        }
+        finally
+        {
+            if (resetAutoUpdate) autoUpdate!.SetValue(settings, true);
+        }
+        foreach (var number in before)
+            if ((Find(number).AsString() ?? "") != number.Value)
+                throw new InvalidOperationException($"{number.ElementId} / 실번호: 복원 후 기존 값과 달라 이번 마감 변경을 취소했습니다.");
+        return changed.Count;
+
+        Parameter Find(FinishRoomNumber number)
+        {
+            var owner = doc.GetElement(number.OwnerId);
+            var parameter = owner?.GetParameters("실번호").SingleOrDefault(p => p.Id == number.ParameterId);
+            return parameter?.StorageType == StorageType.String ? parameter :
+                throw new InvalidOperationException($"{number.ElementId} / 실번호: 원래 매개변수를 찾을 수 없습니다.");
+        }
     }
 
     private static void Require(bool ok) { if (!ok) throw new InvalidOperationException("Revit이 매개변수 값 변경을 거부했습니다."); }

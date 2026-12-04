@@ -43,6 +43,7 @@ namespace Autodesk.Revit.DB
   public static GroupEditEvidence? GroupEdit;
   public static bool GroupChangesAfterSet;
   public static bool RoomSourceChangesAfterSet;
+  public static bool RecalculateRoomNumber, RecalculateRoomNumberAfterRestore;
   public static bool FailRelinquish, LeaveBorrowed, LeaveWorkset, FailOwnershipCheck;
   public static HashSet<long> OwnedIds = [];
   public static ApplicationServices.Application App = null!;
@@ -88,6 +89,7 @@ namespace Autodesk.Revit.DB
  {
   public ElementId Id { get; set; } = new(1);
   public StorageType StorageType { get; set; } = StorageType.String;
+  public bool IsReadOnly { get; set; }
   public Definition Definition { get; } = new();
   public string Value { get; set; } = "기존";
   public string AsString() => Value;
@@ -96,7 +98,7 @@ namespace Autodesk.Revit.DB
   public bool Set(double v) => Set(v.ToString(System.Globalization.CultureInfo.InvariantCulture));
   public bool Set(ElementId v) => Set(v.Value.ToString());
  }
- public class Element { public ElementId Id { get; set; } = new(10); public string UniqueId { get; set; } = "type-1"; public virtual string Name { get; set; } = "기존 이름"; public Category? Category { get; set; } = new(); public ElementId GroupId { get; set; } = ElementId.InvalidElementId; public object? Location { get; set; } = new(); public Parameter Parameter { get; } = new(); public Parameter? get_Parameter(BuiltInParameter id) => id == BuiltInParameter.ROOM_NUMBER ? Parameter : null; }
+ public class Element { public ElementId Id { get; set; } = new(10); public string UniqueId { get; set; } = "type-1"; public virtual string Name { get; set; } = "기존 이름"; public Category? Category { get; set; } = new(); public ElementId GroupId { get; set; } = ElementId.InvalidElementId; public object? Location { get; set; } = new(); public Parameter Parameter { get; } = new(); public Parameter RoomFinishNumber { get; } = new() { Id = new(3), Value = "RF02209" }; public IList<Parameter> GetParameters(string name) => name == "실번호" ? [RoomFinishNumber] : []; public Parameter? get_Parameter(BuiltInParameter id) => id == BuiltInParameter.ROOM_NUMBER ? Parameter : null; }
  public class Category { public ElementId Id { get; set; } = new(-2000919); }
  public class ElementType : Element { public string FamilyName { get; set; } = "일체형 계단진행"; public bool CanBeRenamed { get; set; } = true; }
  public sealed class Material : Element { }
@@ -180,6 +182,8 @@ namespace Autodesk.Revit.DB
   public TransactionStatus Commit()
   {
    State.Events.Add("tx-commit");
+   if (State.RecalculateRoomNumber && (name == "선택한 매개변수 값 변경" || State.RecalculateRoomNumberAfterRestore))
+    doc.Element.RoomFinishNumber.Value = "RF02000";
    if (State.RegenerateStairName && name == "선택한 매개변수 값 변경") foreach (var t in doc.Types.Values) t.Name = "KAC-S-ST1110_ND-T1";
    if (name == "계단진행 유형의 승인한 이름 보존") { State.Events.Add("stair-name-preserve"); if (State.FailNameRestore) return TransactionStatus.RolledBack; }
    if (State.Failure != null || State.UnreadableFailure) State.App.Raise(State.OtherDocFailure ? new Document() : doc);
@@ -191,11 +195,12 @@ namespace Autodesk.Revit.DB
  {
   private TransactionStatus _status;
   private string _original = "";
+  private string _originalRoomFinishNumber = "";
   private Dictionary<string, string> _names = [];
-  public TransactionStatus Start() { _original = doc.Element.Parameter.Value; _names = doc.Types.ToDictionary(p => p.Key, p => p.Value.Name); State.Events.Add("group-start"); return _status = TransactionStatus.Started; }
+  public TransactionStatus Start() { _original = doc.Element.Parameter.Value; _originalRoomFinishNumber = doc.Element.RoomFinishNumber.Value; _names = doc.Types.ToDictionary(p => p.Key, p => p.Value.Name); State.Events.Add("group-start"); return _status = TransactionStatus.Started; }
   public TransactionStatus GetStatus() => _status;
   public TransactionStatus Assimilate() { State.Events.Add("assimilate"); return _status = TransactionStatus.Committed; }
-  public void RollBack() { State.Events.Add("rollback"); doc.Element.Parameter.Value = _original; if (State.Events.Contains("delete-room")) doc.Missing = false; foreach (var pair in _names) doc.Types[pair.Key].Name = pair.Value; _status = TransactionStatus.RolledBack; }
+  public void RollBack() { State.Events.Add("rollback"); doc.Element.Parameter.Value = _original; doc.Element.RoomFinishNumber.Value = _originalRoomFinishNumber; if (State.Events.Contains("delete-room")) doc.Missing = false; foreach (var pair in _names) doc.Types[pair.Key].Name = pair.Value; _status = TransactionStatus.RolledBack; }
   public void Dispose() { }
  }
  public sealed class RelinquishOptions(bool all) : IDisposable { public bool All => all; public void Dispose() { } }
@@ -256,7 +261,7 @@ namespace SunnyParameterManager.Bridge
     return new() { OwnerId = "owner", Scope = "인스턴스", CategoryKey = RoomUsePlanner.RoomCategory,
      Name = "실명", ParameterKey = "id:2", DataType = "text", Storage = "String", HasValue = true,
      Raw = State.RoomSourceChangesAfterSet && State.Events.Contains("set") ? "변경된 실명" : p.Value };
-   return new() { GroupEdit = State.GroupChangesAfterSet && State.Events.Contains("set") ? new() { Identity = "변경된그룹", Reason = "그룹 제한" } : State.GroupEdit, ModelPath = model.Path, ModelTitle = model.Title, OwnerId = "owner", ParameterKey = "id:1", Scope = State.Scope, TypeName = doc.Types.GetValueOrDefault(State.TypeOwnerId)?.Name ?? "W1", Family = (doc.Types.GetValueOrDefault(State.TypeOwnerId) as ElementType)?.FamilyName ?? "", TypeOwnerId = State.TypeChangesAfterSet && State.Events.Contains("set") ? "type-2" : State.TypeOwnerId, Name = "재료명", DataType = "text", Storage = "String", Editor = "텍스트", HasValue = true, Raw = p.Value, Display = p.Value };
+   return new() { GroupEdit = State.GroupChangesAfterSet && State.Events.Contains("set") ? new() { Identity = "변경된그룹", Reason = "그룹 제한" } : State.GroupEdit, ModelPath = model.Path, ModelTitle = model.Title, OwnerId = "owner", ParameterKey = "id:1", Scope = State.Scope, CategoryKey = State.RecalculateRoomNumber ? RoomUsePlanner.RoomCategory : "", TypeName = doc.Types.GetValueOrDefault(State.TypeOwnerId)?.Name ?? "W1", Family = (doc.Types.GetValueOrDefault(State.TypeOwnerId) as ElementType)?.FamilyName ?? "", TypeOwnerId = State.TypeChangesAfterSet && State.Events.Contains("set") ? "type-2" : State.TypeOwnerId, Name = "재료명", DataType = "text", Storage = "String", Editor = "텍스트", HasValue = true, Raw = p.Value, Display = p.Value };
   }
   internal static Parameter? Resolve(Element owner, string key) => key == "id:1" ? owner.Parameter : key == "id:2" ? State.Doc.RoomSourceParameter : null;
   internal static string Raw(Parameter p) => p.Value;
