@@ -26,6 +26,7 @@ internal static class Program
             SpaceRuleTests.Run(Check, Reject);
             RoomUseTests.Run(Check, Reject);
             RoomProcedureTests.Run(Check, Reject);
+            RoomFinishTests.Run(Check);
             GuardhouseRoomTests.Run(Check, Reject);
             RoomReviewTests.Run(Check, Reject);
             TypePropertyReviewTests.Run(Check, Reject);

@@ -1,0 +1,272 @@
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace SunnyParameterManager.Core;
+
+public sealed class RoomFinishProfile
+{
+    public List<RoomFinishBuilding> Buildings { get; set; } = [];
+    public List<string[]> RoomAliases { get; set; } = [];
+    public bool FillOnlyBlank { get; set; } = true;
+}
+
+public sealed class RoomFinishBuilding
+{
+    public string Airport { get; set; } = "";
+    public string Sheet { get; set; } = "";
+    public string Source { get; set; } = "";
+    public string Code { get; set; } = "";
+    public bool UniqueCode { get; set; }
+    public bool SingleFloor { get; set; }
+    public int BasementLevels { get; set; }
+    public List<string> Names { get; set; } = [];
+    public List<RoomFinishRow> Rows { get; set; } = [];
+}
+
+public sealed class RoomFinishRow
+{
+    public int Row { get; set; }
+    public string Floor { get; set; } = "";
+    public string Number { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string[] Values { get; set; } = [];
+}
+
+internal sealed class RoomFinishMatcher
+{
+    internal static readonly string[] Fields = ["실내재료마감-바닥", "실내재료마감-걸레받이", "실내재료마감-벽", "실내재료마감-천장"];
+    internal static readonly string[] ContextFields = ["기존 실번호", "실번호", "지상지하", "층"];
+    private static readonly Regex ModelCode = new(@"^(?<airport>[A-Z]{3})[-_ ]*(?:(?<code>\d[A-Z]\d{3}[-_]\d)[-_ ]*|(?<legacy>\d{1,3}(?:[-_]\d{1,2})?)[-_ ]*)(?<name>.+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex ModelSuffix = new(@"[-_ ](?:SP|SA|EX|S|A)(?=$|[-_ (])(?:[-_ (].*)?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex Wing = new(@"(?<wing>\d+)\s*호?동", RegexOptions.CultureInvariant);
+    private static readonly Regex LocalFloor = new(@"(?<!\d)(?:(?<sign>지하|지상|중간|중|지붕|옥탑|(?<![A-Z])[BFM])\s*)?(?<n>\d{1,2})\s*층", RegexOptions.CultureInvariant);
+    private static readonly Regex EnglishFloor = new(@"(?<![\p{L}\p{N}+.-])(?:(?<sign>B|F|M)\s*0*(?<prefix>\d{1,2})(?:\s*(?:F\s*L?|S\s*L))?|0*(?<n>\d{1,2})(?:ST|ND|RD|TH)?[\s.]*?(?:F\s*L?|S\s*L))(?![\p{L}\p{N}])", RegexOptions.CultureInvariant);
+    private static readonly Regex RoofFloor = new(@"(?<![A-Z0-9])(?:RO+F|R[.\s]*F)(?:[.\s]*F[.\s]*L)?(?![A-Z0-9])", RegexOptions.CultureInvariant);
+    private static readonly Regex Toilet = new(@"^(?:(?<front>남자|여자|남녀|남여|여남|남|여|MENS|WOMENS|MEN|WOMEN|MALE|FEMALE))?(?:화장실|TOILETS?|RESTROOMS?|WCS?)(?<tail>남자|여자|남녀|남여|여남|남|여|MENS|WOMENS|MEN|WOMEN|MALE|FEMALE)?$", RegexOptions.CultureInvariant);
+    private static readonly Regex NameNumber = new(@"(?<stem>.*[\p{L})])[\s#_-]*(?<n>\d+)$", RegexOptions.CultureInvariant);
+    private readonly RoomFinishProfile profile;
+    private readonly Dictionary<string, string> aliases = new(StringComparer.Ordinal);
+    private readonly Dictionary<RoomFinishBuilding, Candidate[]> candidates = [];
+    private readonly Dictionary<string, RoomFinishBuilding?> buildings = new(StringComparer.OrdinalIgnoreCase);
+
+    private sealed record NameKey(string Exact, string Stem, string Number, string Gender);
+    private sealed record Candidate(RoomFinishRow Row, NameKey Name, string Floor, HashSet<string> Numbers);
+
+    internal RoomFinishMatcher(RoomFinishProfile profile)
+    {
+        this.profile = profile;
+        foreach (var group in profile.RoomAliases)
+            foreach (var name in group) aliases.Add(Compact(name), Compact(group[0]));
+    }
+
+    internal static void Validate(RoomFinishProfile p)
+    {
+        if (p.Buildings == null || p.Buildings.Count is < 1 or > 300 || p.RoomAliases == null || p.RoomAliases.Count > 100)
+            throw new InvalidOperationException("룸 마감 룰셋의 마감표 건물 목록을 확인하세요.");
+        var aliases = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var group in p.RoomAliases)
+            if (group == null || group.Length < 2 || group.Any(s => string.IsNullOrWhiteSpace(s) || !aliases.Add(Compact(s))))
+                throw new InvalidOperationException("룸 마감의 실명 동의어가 비어 있거나 중복됩니다.");
+        foreach (var building in p.Buildings)
+        {
+            if (building == null || building.Airport is not ("MWX" or "PUS" or "CJU") ||
+                string.IsNullOrWhiteSpace(building.Sheet) || string.IsNullOrWhiteSpace(building.Source) ||
+                building.Code == null || building.Code.Length > 0 && !Regex.IsMatch(building.Code, @"^\d[A-Z]\d{3}-\d$") ||
+                building.Names == null || building.Names.Count == 0 || building.Names.Any(string.IsNullOrWhiteSpace) ||
+                building.Rows == null || building.Rows.Count == 0)
+                throw new InvalidOperationException("룸 마감표에 건물 이름, 공항 또는 원본 시트 정보가 빠져 있습니다.");
+            var rowIds = new HashSet<int>();
+            foreach (var row in building.Rows)
+                if (row == null || row.Row < 1 || !rowIds.Add(row.Row) || row.Floor == null || row.Number == null ||
+                    string.IsNullOrWhiteSpace(row.Name) || row.Values == null || row.Values.Length != Fields.Length ||
+                    row.Values.Any(v => v == null) || row.Values.All(string.IsNullOrWhiteSpace))
+                    throw new InvalidOperationException($"{building.Sheet}: 실명과 네 가지 마감값, 원본 행 번호를 확인하세요.");
+        }
+    }
+
+    internal bool Plan(IReadOnlyList<ParameterRow> rows, ParameterRow source, string name,
+        Action<string, string, string, ParameterRow[]> propose, Action<string> note)
+    {
+        if (source.RoomUnplaced || Compact(name) is "" or "ND") return false;
+        var modelFile = source.ProjectCentralPath;
+        if (string.IsNullOrWhiteSpace(modelFile)) modelFile = source.ModelPath;
+        var file = Path.GetFileNameWithoutExtension(modelFile);
+        if (!buildings.TryGetValue(file, out var building))
+            buildings[file] = building = FindBuilding(file);
+        if (building == null) return false;
+        var level = One(r => r.ParameterKey == GuardhouseRoomRules.LevelKey);
+        var storey = One(r => r.Name == "층");
+        var side = One(r => r.Name == "지상지하");
+        var floor = Level(Text(level));
+        var evidence = new List<ParameterRow>();
+        if (level != null) evidence.Add(level);
+        if (floor.Length == 0)
+        {
+            var below = Compact(Text(side));
+            if (below is "F" or "B" && int.TryParse(Text(storey), out int number) && number is >= 0 and <= 99)
+            {
+                floor = below + number.ToString(CultureInfo.InvariantCulture);
+                evidence.AddRange(new[] { storey, side }.OfType<ParameterRow>());
+            }
+        }
+        if (floor.Length == 0)
+        {
+            note("Revit 레벨에서 층을 확인할 수 없음");
+            return false;
+        }
+
+        if (floor == "B?" && building.BasementLevels == 1) floor = "B1";
+        var numberRows = new[] { One(r => r.Name == "기존 실번호"), One(r => r.ParameterKey == GuardhouseRoomRules.NumberKey),
+            One(r => r.Name == "실번호") }.OfType<ParameterRow>().ToList();
+        var roomNumbers = numberRows.SelectMany(r => RoomNumbers(Text(r))).ToHashSet(StringComparer.Ordinal);
+        var key = RoomName(name);
+        if (!candidates.TryGetValue(building, out var indexed))
+            candidates[building] = indexed = building.Rows.Select(row => new Candidate(row, RoomName(row.Name),
+                Level(row.Floor), RoomNumbers(row.Number).ToHashSet(StringComparer.Ordinal))).ToArray();
+
+        var matches = indexed.Select(c => (Candidate: c, Rank: Rank(c)))
+            .Where(m => m.Rank > 0).ToList();
+        if (matches.Count == 0)
+        {
+            note($"{building.Sheet} / 레벨 '{Text(level)}' / 같은 층의 대응 실명 없음");
+            return false;
+        }
+        var best = matches.Max(m => m.Rank);
+        var same = matches.Where(m => m.Rank == best).Select(m => m.Candidate).ToList();
+        if (key.Stem == "화장실" && key.Gender.Length == 0 &&
+            same.Select(c => c.Name.Gender).Distinct().Count() == 1 && same[0].Name.Gender is "M" or "F" &&
+            same.All(c => !c.Numbers.Overlaps(roomNumbers)))
+        {
+            note($"{building.Sheet} / {name}: 성별이 지정된 마감표 행만 있고 대응 실번호를 확인할 수 없음");
+            return false;
+        }
+        evidence.AddRange(numberRows);
+        var written = false;
+        for (int i = 0; i < Fields.Length; i++)
+        {
+            var values = same.Select(c => c.Row.Values[i].Trim()).Distinct(StringComparer.Ordinal).ToList();
+            if (values.Count > 1)
+            {
+                note($"{Fields[i]} 후보 값 불일치 ({building.Sheet} {string.Join(", ", same.Take(6).Select(c => c.Row.Row))}행)");
+                continue;
+            }
+            if (values[0].Length == 0) continue;
+            var cellSources = string.Join(", ", same.Take(4).Select(c => $"{c.Row.Row}행 {c.Row.Name}"));
+            propose(Fields[i], values[0], $"{building.Source} / {building.Sheet} / {cellSources} / 층 {floor}", evidence.ToArray());
+            written = true;
+        }
+        return written;
+
+        ParameterRow? One(Func<ParameterRow, bool> find)
+        {
+            var found = rows.Where(find).Take(2).ToList();
+            return found.Count == 1 ? found[0] : null;
+        }
+        int Rank(Candidate c)
+        {
+            var hasNumber = c.Numbers.Overlaps(roomNumbers);
+            int floorRank = c.Floor == floor ? 4 :
+                c.Floor == "B?" && floor == "B1" && building.BasementLevels <= 1 ||
+                c.Floor == "RF" && floor == "RF1" || c.Floor == "PH" && floor == "PH1" ? 3 :
+                c.Floor == "*" || c.Row.Floor.Length == 0 && building.SingleFloor && floor == "F1" ? 2 :
+                c.Row.Floor.Length == 0 && hasNumber ? 1 : 0;
+            if (floorRank == 0) return 0;
+            var nameRank = NameRank(key, c.Name);
+            return nameRank == 0 ? 0 : floorRank * 100 + nameRank * 10 + (hasNumber ? 1 : 0);
+        }
+    }
+
+    private RoomFinishBuilding? FindBuilding(string file)
+    {
+        var match = ModelCode.Match(file);
+        if (!match.Success) return null;
+        var airport = match.Groups["airport"].Value.ToUpperInvariant();
+        var code = match.Groups["code"].Value.Replace('_', '-').ToUpperInvariant();
+        var name = Compact(ModelSuffix.Replace(match.Groups["name"].Value, ""));
+        var relevant = profile.Buildings.Where(b => b.Airport == airport).ToList();
+        var byName = relevant.Where(b => b.Names.Any(n => Compact(n) == name)).ToList();
+        if (code.Length > 0)
+        {
+            var exact = byName.Where(b => b.Code == code).ToList();
+            if (exact.Count == 1) return exact[0];
+            if (byName.Count > 0) return byName.Count == 1 && (byName[0].Code.Length == 0 ||
+                code.StartsWith("9X", StringComparison.Ordinal)) ? byName[0] : null;
+            var byCode = relevant.Where(b => b.Code == code && b.UniqueCode).ToList();
+            return byCode.Count == 1 ? byCode[0] : null;
+        }
+        return byName.Count == 1 ? byName[0] : null;
+    }
+
+    private NameKey RoomName(string value)
+    {
+        var txt = value.Normalize(NormalizationForm.FormKC).ToUpperInvariant().Trim();
+        var exact = Compact(txt);
+        var numbered = NameNumber.Match(txt);
+        var n = numbered.Success ? numbered.Groups["n"].Value.TrimStart('0') : "";
+        var stem = Compact(numbered.Success ? numbered.Groups["stem"].Value : txt);
+        var toilet = Toilet.Match(stem);
+        if (toilet.Success)
+        {
+            var gender = toilet.Groups["front"].Success ? toilet.Groups["front"].Value : toilet.Groups["tail"].Value;
+            return new(exact, "화장실", n, gender switch
+            {
+                "남" or "남자" or "MEN" or "MENS" or "MALE" => "M",
+                "여" or "여자" or "WOMEN" or "WOMENS" or "FEMALE" => "F",
+                "남녀" or "남여" or "여남" => "*",
+                _ => ""
+            });
+        }
+        return new(exact, aliases.GetValueOrDefault(stem, stem), n, "");
+    }
+
+    private static int NameRank(NameKey requested, NameKey source)
+    {
+        if (requested.Exact == source.Exact) return 5;
+        if (requested.Stem != source.Stem || requested.Number.Length > 0 && source.Number.Length > 0 && requested.Number != source.Number)
+            return 0;
+        if ((requested.Gender is "F" or "M") && (source.Gender is "F" or "M") && source.Gender != requested.Gender)
+            return 0;
+        if (source.Gender == requested.Gender && source.Number == requested.Number) return 4;
+        if (source.Gender == "*" || source.Gender.Length == 0) return 3;
+        return 2;
+    }
+
+    internal static string Level(string text)
+    {
+        var raw = text.Normalize(NormalizationForm.FormKC).ToUpperInvariant();
+        var compact = Compact(raw);
+        if (compact == "공통") return "*";
+        if (compact is "지하" or "지하층" or "BASEMENT") return "B?";
+        if (compact.Contains("PIT", StringComparison.Ordinal) && !LocalFloor.Match(raw).Success) return "PIT";
+        var wing = Wing.Match(raw);
+        var prefix = wing.Success ? wing.Groups["wing"].Value.TrimStart('0') + "동:" : "";
+        if (wing.Success) raw = raw.Remove(wing.Index, wing.Length);
+        var local = LocalFloor.Match(raw);
+        if (local.Success)
+            return prefix + (local.Groups["sign"].Value switch
+                { "지하" or "B" => "B", "중" or "중간" or "M" => "M", "지붕" => "RF", "옥탑" => "PH", _ => "F" }) +
+                int.Parse(local.Groups["n"].Value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
+        var english = EnglishFloor.Match(raw);
+        if (english.Success)
+        {
+            var sign = english.Groups["sign"].Success ? english.Groups["sign"].Value : "F";
+            var number = english.Groups["prefix"].Success ? english.Groups["prefix"].Value : english.Groups["n"].Value;
+            return prefix + sign + int.Parse(number, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
+        }
+        if (compact.Contains("옥탑", StringComparison.Ordinal) || compact is "PH" or "PHFL" or "PENTHOUSE") return prefix + "PH";
+        if (compact.Contains("지붕", StringComparison.Ordinal) || RoofFloor.IsMatch(raw)) return prefix + "RF";
+        if (compact.Contains("ASDE", StringComparison.Ordinal)) return prefix + "ASDE";
+        if (compact.Contains("JUNCTION", StringComparison.Ordinal)) return prefix + "JUNCTION";
+        if (compact.Contains("SHAFT", StringComparison.Ordinal)) return prefix + "SHAFT";
+        if (compact.Contains("CONTROLCAB", StringComparison.Ordinal)) return prefix + "CONTROLCAB";
+        return "";
+    }
+
+    private static IEnumerable<string> RoomNumbers(string value) => value.Split([',', '/', ';', '\n'], StringSplitOptions.TrimEntries)
+        .Select(Compact).Where(s => s.Length >= 2 && s != "ND");
+    private static string Text(ParameterRow? row) => row?.HasValue == true
+        ? (string.IsNullOrWhiteSpace(row.Display) ? row.Raw : row.Display).Trim() : "";
+    private static string Compact(string value) => string.Concat(value.Normalize(NormalizationForm.FormKC)
+        .ToUpperInvariant().Where(char.IsLetterOrDigit));
+}

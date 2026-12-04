@@ -10,6 +10,7 @@ public sealed class RoomUseProfile
     public bool SpaceClassification { get; set; }
     public bool EstimateUncertain { get; set; }
     public bool ClearUnmatchedRoomValues { get; set; }
+    public RoomFinishProfile? Finish { get; set; }
     public Dictionary<string, string[]> EstimateCodeCandidates { get; set; } = [];
     public string SpaceSource { get; set; } = "";
     public string SpaceSourceSha256 { get; set; } = "";
@@ -101,6 +102,7 @@ public static class RoomUsePlanner
                 throw new InvalidOperationException("Room 용도 공통 매칭어를 확인하세요.");
         if (p.ProcedureVersion >= 2 && (p.Terms.Any(t => t.NameMatches == null) || p.SemanticTerms.Count > 0))
             throw new InvalidOperationException("새 작업절차는 명시적 세분류명 매칭어와 용도 공통 매칭어를 사용합니다.");
+        if (p.Finish != null) RoomFinishMatcher.Validate(p.Finish);
     }
 
     private static string Clean(string value)
@@ -196,14 +198,17 @@ public static class RoomUsePlanner
         Validate(file);
         var profile = file.RoomUse!;
         var classifier = profile.ProcedureVersion >= 2 ? new RoomProcedureClassifier(profile) : null;
+        var finish = profile.Finish == null ? null : new RoomFinishMatcher(profile.Finish);
         var pendingList = pending.ToList();
         if (pendingList.Any(e => e.Original.CategoryKey != RoomCategory || !WritesField(profile, e.Original.Name) || e.Original.Scope != "인스턴스" ||
             e.DeleteUnplacedRoom || e.DefinitionFix != null || e.AddParameter != null))
             throw new InvalidOperationException("Room 용도 룰셋은 다른 변경 예정과 함께 적용하지 않습니다. 기존 변경을 먼저 적용·제외하거나 작업 파일로 보관하세요.");
         var plan = new RulePlan();
         var errors = new List<string>();
-        var assignments = new Dictionary<string, (ParameterRow Row, string Value, string Reason, string RoomName, ParameterRow Source, RoomEstimate? Estimate)>();
+        var assignments = new Dictionary<string, (ParameterRow Row, string Value, string Reason, string RoomName,
+            ParameterRow Source, RoomEstimate? Estimate, ParameterRow[]? FinishSources)>();
         var skippedNames = 0;
+        var matchedFinishes = 0;
         var owners = available.Where(r => r.Scope == "인스턴스" && r.CategoryKey == RoomCategory)
             .GroupBy(r => (r.ModelPath, r.OwnerId)).ToList();
         foreach (var owner in owners)
@@ -225,6 +230,10 @@ public static class RoomUsePlanner
             { errors.Add(label + ": 실명은 텍스트 매개변수여야 합니다."); continue; }
             var name = source.HasValue ? source.Raw.Trim() : "";
             var roomName = name.Length == 0 ? "(실명 없음)" : name;
+            if (finish?.Plan(rows, source, name,
+                (field, value, basis, evidence) => Propose(field, value, basis, false, false, evidence),
+                message => plan.Notes.Add($"{label} · 실명 {roomName} · 마감 {message}")) == true)
+                matchedFinishes++;
             var use = classifier?.UseDecision(name) ?? LegacyUse(name);
             plan.MatchedOwners++;
             if (profile.ClearUnmatchedRoomValues && use.Item1.Length == 0)
@@ -255,26 +264,34 @@ public static class RoomUsePlanner
             if (profile.SpaceClassification)
                 Propose("공간분류코드", code.Code, code.Basis, code.Code.Length == 0, codeEstimated);
 
-            void Propose(string field, string value, string basis, bool keep, bool estimated)
+            void Propose(string field, string value, string basis, bool keep, bool estimated, ParameterRow[]? finishSources = null)
             {
                 var targets = rows.Where(r => r.Name == field).ToList();
                 if (targets.Count != 1)
-                { errors.Add($"{label}: {field} 매개변수가 {targets.Count}개라 입력할 수 없습니다."); return; }
+                { Notice($"{field} 매개변수가 {targets.Count}개라 입력할 수 없습니다."); return; }
                 var target = targets[0];
                 if (target.Storage != "String" || target.DataType != TextSpec)
-                { errors.Add($"{label}: {field}는 텍스트 매개변수여야 합니다."); return; }
+                { Notice($"{field}는 텍스트 매개변수여야 합니다."); return; }
+                if (finishSources != null && profile.Finish!.FillOnlyBlank && target.HasValue &&
+                    !string.IsNullOrWhiteSpace(target.Raw)) keep = true;
                 // 빈칸 판정은 새 작업절차에서 쓰지 않는다. 기존 값도 충돌 검사에 포함한다.
                 if (keep) value = target.HasValue ? target.Raw : "";
                 var same = target.HasValue ? target.Raw == value : value.Length == 0;
                 var validation = same ? "" : EditPlanner.Validate(target, value);
-                if (validation.Length > 0) { errors.Add($"{label}: {field} 변경 불가 — {validation}"); return; }
+                if (validation.Length > 0) { Notice($"{field} 변경 불가 — {validation}"); return; }
                 var estimate = estimated ? new RoomEstimate(target.ModelTitle, target.ModelPath, target.ElementId, name, field,
                     target.HasValue ? target.Raw : "", value, basis, same ? "기존값과 동일" : "임시 입력 예정") : null;
                 if (estimate != null) plan.RoomEstimates.Add(estimate);
                 var reason = $"실명 '{roomName}' / " + (estimated ? "추정 · " : "") + basis;
-                assignments.Add(target.Key, (target, value, reason, roomName, source, estimate));
+                assignments.Add(target.Key, (target, value, reason, roomName, source, estimate, finishSources));
                 var proposed = keep ? "기존 값 유지" : value.Length == 0 ? "(공란)" : value;
                 plan.Notes.Add($"{label} · 실명 {roomName} · {field} · 기존 {target.ValueLabel} → 제안 {proposed} · {basis}");
+
+                void Notice(string message)
+                {
+                    if (finishSources == null) errors.Add($"{label}: {message}");
+                    else plan.Notes.Add($"{label} · 실명 {roomName} · {message}");
+                }
             }
         }
         foreach (var edit in pendingList)
@@ -287,7 +304,16 @@ public static class RoomUsePlanner
                 (errors.Count > 12 ? $"\n외 {errors.Count - 12}개 문제" : ""));
         foreach (var a in assignments.Values.Where(a => a.Row.HasValue ? a.Row.Raw != a.Value : a.Value.Length > 0))
             foreach (var edit in EditPlanner.Stage([a.Row], a.Value))
-            { edit.Reason = "룰셋: " + file.Name + " / " + a.Reason; edit.RoomName = a.RoomName; edit.RoomUseSource = a.Source; edit.RoomEstimate = a.Estimate; plan.Edits.Add(edit); }
+            {
+                edit.Reason = "룰셋: " + file.Name + " / " + a.Reason;
+                edit.RoomName = a.RoomName;
+                edit.RoomUseSource = a.Source;
+                edit.RoomEstimate = a.Estimate;
+                edit.RoomFinishSources = a.FinishSources;
+                plan.Edits.Add(edit);
+            }
+        if (finish != null)
+            plan.Notes.Insert(0, $"실내재료마감 근거 확인 Room {matchedFinishes:N0}개 · 마감 변경 {plan.Edits.Count(e => e.RoomFinishSources != null):N0}개.");
         plan.Notes.Insert(0, $"용도 판정 Room {plan.MatchedOwners:N0}개 · 실명 매개변수 없음으로 제외 {skippedNames:N0}개 · 변경 {plan.Edits.Count:N0}개 · 기존과 같음 {assignments.Count - plan.Edits.Count:N0}개.");
         return plan;
 
@@ -299,5 +325,6 @@ public static class RoomUsePlanner
     }
 
     public static bool WritesField(RoomUseProfile profile, string name) =>
-        name == "용도" || profile.SpaceClassification && name == "공간분류코드";
+        name == "용도" || profile.SpaceClassification && name == "공간분류코드" ||
+        profile.Finish != null && RoomFinishMatcher.Fields.Contains(name, StringComparer.Ordinal);
 }

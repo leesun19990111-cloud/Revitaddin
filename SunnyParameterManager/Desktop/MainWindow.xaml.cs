@@ -529,6 +529,7 @@ public partial class MainWindow : Window
         EditActions.Visibility = file.ProjectParameterTransfer || file.ValueAudit != null ? Visibility.Collapsed : Visibility.Visible;
         ReviewExplanation.Text = file.ValueAudit != null ? "중앙모델의 이름·매개변수·문자에서 일치 항목을 찾아 모델별 엑셀을 저장합니다. 중앙모델명을 클릭하면 상세 시트로 이동합니다." : file.GuardhouseRooms ? "파일명에 초소 또는 망루가 포함된 RVT의 룸을 정리합니다. 배치된 룸의 번호는 001로 설정하고 미배치 룸은 삭제 예정으로 표시합니다." : file.TypePropertyReview != null ? "룰셋에 지정된 유형명과 매개변수를 모델별 엑셀로 검토합니다." : file.RoomReview ? "ROOM 전체를 모델별 20열 엑셀로 저장합니다. RVT 값은 변경하지 않습니다." : file.ProjectParameterTransfer
             ? "기준 파일과 대상 파일을 확인합니다. 적용할 때 각 대상에서 Revit 기본 '프로젝트 표준 전송'을 실행하고 '프로젝트 매개변수'만 선택합니다."
+            : file.RoomUse?.Finish != null ? "실명으로 용도·공간분류코드를 판정하고, 건물·층·실명이 대응하는 마감표에서 바닥·걸레받이·벽·천장 값을 가져옵니다. 변경 검토에서 원본 시트와 행을 확인하세요."
             : file.RoomUse?.EstimateUncertain == true ? "애매한 실명의 임시값과 근거를 변경 목록에서 확인하세요. 최종 적용 후 룰셋 폴더에 결과 엑셀을 저장합니다."
             : file.RoomUse?.SpaceClassification == true ? "실명으로 용도와 공간분류코드를 판정합니다. 각 필드의 기존 값·제안 값·근거를 확인한 뒤 저장하세요. 공간분류코드를 확정할 수 없는 룸은 기존 값을 유지합니다."
             : "아래 변경만 저장합니다. 기존 값과 바뀔 값을 확인한 뒤 ‘RVT에 저장’을 누르세요.";

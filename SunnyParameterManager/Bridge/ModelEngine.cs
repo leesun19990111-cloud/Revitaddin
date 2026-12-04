@@ -453,6 +453,7 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
         var actual = reader.Read(owner, p);
         EditPlanner.CheckFresh(expected, actual);
         if (edit.RoomUseSource != null) CheckRoomUseSource(owner, reader, edit.RoomUseSource);
+        CheckRoomFinishSources(owner, reader, edit.RoomFinishSources);
         if (edit.GuardhouseRoomSources != null)
         {
             foreach (var source in edit.GuardhouseRoomSources)
@@ -516,6 +517,7 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
             var freshParameter = ParameterReader.Resolve(freshOwner, expected.ParameterKey) ?? throw new InvalidOperationException("확정 후 대상 매개변수가 없어졌습니다: " + expected.Name + " / 요소 ID: " + expected.ElementId);
             var verified = reader.Read(freshOwner, freshParameter);
             if (edit.RoomUseSource != null) CheckRoomUseSource(freshOwner, reader, edit.RoomUseSource);
+            CheckRoomFinishSources(freshOwner, reader, edit.RoomFinishSources);
             EditPlanner.CheckGroupFresh(expected, verified);
             if (expected.TypeOwnerId != verified.TypeOwnerId || (edit.GuardhouseRoomSources != null && expected.TypeOwnerId.Length == 0
                 ? expected.Scope != verified.Scope || expected.CategoryKey != verified.CategoryKey
@@ -543,6 +545,21 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
     }
 
     private static void Require(bool ok) { if (!ok) throw new InvalidOperationException("Revit이 매개변수 값 변경을 거부했습니다."); }
+
+    private static void CheckRoomFinishSources(Element owner, ParameterReader reader, ParameterRow[]? sources)
+    {
+        if (sources == null) return;
+        foreach (var source in sources)
+        {
+            var parameter = ParameterReader.Resolve(owner, source.ParameterKey);
+            var current = parameter == null ? null : reader.Read(owner, parameter);
+            if (current == null || current.OwnerId != source.OwnerId || current.CategoryKey != RoomUsePlanner.RoomCategory ||
+                current.Name != source.Name || current.ParameterKey != source.ParameterKey || current.RoomUnplaced ||
+                current.Storage != source.Storage || current.DataType != source.DataType || current.HasValue != source.HasValue ||
+                current.Raw != source.Raw || current.Display != source.Display)
+                throw new InvalidOperationException($"{source.ElementId} / {source.Name}: 룸 마감 판정 근거가 바뀌었습니다. 다시 조회하세요.");
+        }
+    }
     private sealed class NoWait : ICentralLockedCallback { public bool ShouldWaitForLockAvailability() => false; }
 
     internal static string Canonical(string path)

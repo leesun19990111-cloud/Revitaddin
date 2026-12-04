@@ -57,6 +57,7 @@ public static class RuleBatch
                     edit.AddParameter ??= prior.AddParameter;
                     edit.MaterialSource ??= prior.MaterialSource;
                     edit.RoomUseSource ??= prior.RoomUseSource;
+                    edit.RoomFinishSources ??= prior.RoomFinishSources;
                     edit.RoomEstimate ??= prior.RoomEstimate;
                     if (edit.RoomName.Length == 0) edit.RoomName = prior.RoomName;
                 }

@@ -134,7 +134,8 @@ internal sealed class ParameterReader(Document doc, ModelSnapshot model)
         {
             ModelPath = model.Path, ModelTitle = model.Title, OwnerId = owner.UniqueId, ElementId = owner.Id.Value.ToString(Invariant),
             Scope = owner is ProjectInfo ? "프로젝트 정보" : owner is ViewSheet ? "시트" : owner is View ? "뷰" : owner is ElementType ? "유형" : "인스턴스",
-            ProjectCentralPath = owner is ProjectInfo && model.CentralPath.Length > 0 ? model.CentralPath : null,
+            ProjectCentralPath = (owner is ProjectInfo || owner.Category?.Id.Value == (long)BuiltInCategory.OST_Rooms) &&
+                model.CentralPath.Length > 0 ? model.CentralPath : null,
             Category = owner is ProjectInfo ? "프로젝트 정보" : owner.Category?.Name ?? "기타",
             CategoryKey = owner is ProjectInfo ? "project" : (owner.Category?.Id.Value ?? 0).ToString(Invariant),
             Family = type?.FamilyName ?? "", TypeName = owner is ProjectInfo ? "프로젝트 정보" : type?.Name ?? (owner is View ? "" : owner.Name ?? ""),
