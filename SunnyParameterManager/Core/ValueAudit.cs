@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Json.Serialization;
 
 namespace SunnyParameterManager.Core;
 
@@ -9,6 +10,9 @@ public sealed class ValueAuditProfile
     public bool IgnoreCase { get; set; } = true;
     public bool IncludeLinks { get; set; } = true;
 
+    [JsonIgnore]
+    public bool UsesPlacedModelScope => string.Equals(SearchText, "ND", StringComparison.OrdinalIgnoreCase);
+
     internal void Validate()
     {
         if (string.IsNullOrWhiteSpace(SearchText) || SearchText.Length > 100 || SearchText.Any(char.IsControl))
@@ -17,7 +21,7 @@ public sealed class ValueAuditProfile
 
     private StringComparison Comparison => IgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
-    public bool Matches(string? value) => value != null && (string.Equals(SearchText, "ND", StringComparison.OrdinalIgnoreCase)
+    public bool Matches(string? value) => value != null && (UsesPlacedModelScope
         ? HasSeparatedMatch(value)
         : value.Contains(SearchText, Comparison));
 

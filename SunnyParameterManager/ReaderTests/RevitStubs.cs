@@ -6,7 +6,7 @@ namespace Autodesk.Revit.DB
  public enum ViewType { Undefined, FloorPlan, CeilingPlan, Elevation, Section, Detail, DraftingView, Legend, Schedule, ThreeD, DrawingSheet, Internal, ProjectBrowser, SystemBrowser }
  public enum StorageType { String, Integer, Double, ElementId }
  public enum BuiltInParameter { ELEM_PARTITION_PARAM = -1002053, IFC_EXPORT_ELEMENT_TYPE_AS = -1019015, IFC_EXPORT_ELEMENT_AS = -1019014, ROOM_NAME = -1006900, ROOM_NUMBER = -1006901, ROOM_LEVEL_ID = -1006916, BASEPOINT_NORTHSOUTH_PARAM = -1150191, BASEPOINT_EASTWEST_PARAM = -1150192, BASEPOINT_ELEVATION_PARAM = -1150193, BASEPOINT_ANGLETON_PARAM = -1150194 }
- public enum BuiltInCategory { OST_Rooms = -2000160 }
+ public enum BuiltInCategory { OST_Rooms = -2000160, OST_LegendComponents = -2000575, OST_PreviewLegendComponents = -2000576 }
  public enum WorksetKind { UserWorkset }
  public enum CheckoutStatus { NotOwned, OwnedByOtherUser }
  public static class WorksharingUtils { public static CheckoutStatus GetCheckoutStatus(Document doc, ElementId id) => doc.OtherOwner ? CheckoutStatus.OwnedByOtherUser : CheckoutStatus.NotOwned; }
@@ -35,13 +35,14 @@ namespace Autodesk.Revit.DB
   public bool Set(int v) => Set(v.ToString());
   public string AsString() => FailMemory ? throw new OutOfMemoryException() : FailRead ? throw new InvalidOperationException("값 조회 실패") : Value; public string AsValueString() => Value; public int AsInteger() => int.TryParse(Value, out var n) ? n : 1; public double AsDouble() => double.TryParse(Value, System.Globalization.CultureInfo.InvariantCulture, out var n) ? n : 1; public ElementId AsElementId() => MaterialId;
  }
- public sealed class Category { public CategoryType CategoryType { get; set; } = CategoryType.Model; public ElementId Id { get; set; } = new(1); public string Name { get; set; } = "모델"; }
+ public sealed class Category { public CategoryType CategoryType { get; set; } = CategoryType.Model; public ElementId Id { get; set; } = new(1); public string Name { get; set; } = "모델"; public bool HasMaterialQuantities { get; set; } }
  public class Element
  {
   private static long _next;
   public ElementId Id { get; } = new(++_next); public string UniqueId { get; } = Guid.NewGuid().ToString();
   public virtual string Name { get; set; } = "대상"; public Category? Category { get; set; } = new();
   public object? Location { get; set; } = new();
+  public bool ViewSpecific { get; set; }
   public Guid VersionGuid { get; set; } = Guid.NewGuid();
   public bool FailGroupRead { get; set; }
   private ElementId _groupId = ElementId.InvalidElementId;
@@ -56,8 +57,8 @@ namespace Autodesk.Revit.DB
  }
  public class ElementType : Element { public string FamilyName { get; set; } = "패밀리"; public bool CanBeRenamed { get; set; } = true; }
  public class Group : Element { }
- public class Family { public bool IsInPlace { get; set; } }
- public class FamilySymbol : ElementType { public Family Family { get; } = new(); }
+ public class Family : Element { public bool IsInPlace { get; set; } }
+ public class FamilySymbol : ElementType { public Family Family { get; init; } = new(); }
  public class HostObjAttributes : ElementType { public CompoundStructure? Structure { get; set; } = new(); public CompoundStructure? GetCompoundStructure() => Structure; }
  public class CompoundStructure : IDisposable { public double Width { get; set; } = 1; public bool IsVerticallyCompound { get; set; } public bool Homogeneous { get; set; } = true; public int VariableLayerIndex { get; set; } = -1; public List<ElementId> LayerMaterials { get; } = []; public int LayerCount => LayerMaterials.Count; public ElementId GetMaterialId(int index) => LayerMaterials[index]; public bool IsVerticallyHomogeneous() => Homogeneous; public double GetWidth() => Width; public void Dispose() { } }
  public sealed class ProjectInfo : Element { }
@@ -89,7 +90,14 @@ namespace Autodesk.Revit.DB
  }
  public sealed class RevitLinkType : ElementType { }
  public sealed class RevitLinkInstance : Element { }
- public sealed class Material : Element { }
+ public sealed class Material : Element { public ElementId AppearanceAssetId { get; set; } = ElementId.InvalidElementId; }
+ public sealed class AppearanceAssetElement : Element { }
+ public class SpatialElement : Element { }
+ public class DatumPlane : Element { }
+ public class Sketch : Element { }
+ public class SketchPlane : Element { }
+ public class FilterElement : Element { }
+ public class ParameterElement : Element { }
  public class View : Element
  {
   public View() { Category = new() { CategoryType = CategoryType.Internal, Name = "뷰" }; }
@@ -110,7 +118,7 @@ namespace Autodesk.Revit.DB
   public Element? GetElement(ElementId id) => Elements.FirstOrDefault(e => e.Id == id);
   public Units GetUnits() => new(); public WorksetTable GetWorksetTable() => new(Worksets);
  }
- public sealed class FilteredElementCollector(Document doc) : IEnumerable<Element>
+ public sealed class FilteredElementCollector(Document doc) : IEnumerable<Element>, IDisposable
  {
   private IEnumerable<Element> _items = doc.Elements;
   public FilteredElementCollector WhereElementIsElementType() { _items = _items.Where(e => e is ElementType); return this; }
@@ -118,6 +126,7 @@ namespace Autodesk.Revit.DB
   public FilteredElementCollector OfClass(Type type) { _items = _items.Where(e => type.IsInstanceOfType(e)); return this; }
  public FilteredElementCollector OfCategory(BuiltInCategory category) { _items = _items.Where(e => e.Category?.Id.Value == (int)category); return this; }
   public IEnumerator<Element> GetEnumerator() => _items.GetEnumerator(); System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+  public void Dispose() { }
  }
  public sealed class Units { public FormatOptions GetFormatOptions(ForgeTypeId id) => new(); }
  public sealed class FormatOptions { public ForgeTypeId GetUnitTypeId() => new("unit"); }

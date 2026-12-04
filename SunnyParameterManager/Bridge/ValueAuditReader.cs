@@ -20,7 +20,8 @@ internal static class ValueAuditReader
     {
         var result = new ValueAuditSnapshot();
         var occurrences = new Dictionary<string, (int Count, string First)>(StringComparer.Ordinal);
-        var typeUses = new Dictionary<long, int>();
+        var placements = profile.UsesPlacedModelScope ? new ValueAuditPlacements(doc) : null;
+        var typeUses = placements?.TypeUses ?? new Dictionary<long, int>();
         var matchedPlanes = new HashSet<long>();
         var namedOwners = new Dictionary<long, (Element Element, string Name)>();
         var dependentNames = new Dictionary<long, string>();
@@ -28,6 +29,7 @@ internal static class ValueAuditReader
         var textType = SpecTypeId.String.Text;
         var multilineType = SpecTypeId.String.MultilineText;
         var urlType = SpecTypeId.String.Url;
+        var materialType = SpecTypeId.Reference.Material;
         bool foundSchedule = false;
         bool foundAppearance = false;
         void Attempt(string stage, Action action)
@@ -41,12 +43,19 @@ internal static class ValueAuditReader
             }
         }
 
-        foreach (var isType in new[] { true, false })
+        if (placements != null)
         {
-            step(isType ? "유형 이름·저장된 문자값 조회" : "요소·뷰·일람표의 저장된 문자값 조회");
-            using var collector = new FilteredElementCollector(doc);
-            foreach (var element in isType ? collector.WhereElementIsElementType() : collector.WhereElementIsNotElementType())
-                Attempt("요소 속성 읽기", () => ReadElement(element));
+            placements.Read(ReadElement, Attempt, step);
+        }
+        else
+        {
+            foreach (var isType in new[] { true, false })
+            {
+                step(isType ? "유형 이름·저장된 문자값 조회" : "요소·뷰·일람표의 저장된 문자값 조회");
+                using var collector = new FilteredElementCollector(doc);
+                foreach (var element in isType ? collector.WhereElementIsElementType() : collector.WhereElementIsNotElementType())
+                    Attempt("요소 속성 읽기", () => ReadElement(element, false));
+            }
         }
 
         if (dependentNames.Count > 0)
@@ -149,7 +158,7 @@ internal static class ValueAuditReader
                 {
                     var id = set.Id.IntegerValue.ToString(CultureInfo.InvariantCulture);
                     if (!set.IsOpen) result.Issues.Add("닫힌 작업세트: " + set.Name);
-                    if (profile.Matches(set.Name))
+                    if (placements == null && profile.Matches(set.Name))
                         result.Hits.Add(new("workset:" + id, "작업세트", "사용자 작업세트", set.Name, "",
                             "name", "작업세트 이름", set.Name, profile.MatchKind(set.Name), set.IsOpen ? "열림" : "닫힘"));
                 }
@@ -157,8 +166,8 @@ internal static class ValueAuditReader
         }
 
         step("패밀리·유형 배치 수 집계");
-        var knownFamilyUsage = new Dictionary<long, int>();
-        if (result.Hits.Any(h => h.Kind == "패밀리"))
+        var knownFamilyUsage = placements?.FamilyUses ?? new Dictionary<long, int>();
+        if (placements == null && result.Hits.Any(h => h.Kind == "패밀리"))
             Attempt("패밀리 배치 수", () =>
             {
                 using var symbols = new FilteredElementCollector(doc);
@@ -182,8 +191,16 @@ internal static class ValueAuditReader
             Attempt("연결된 모델 목록", () => ReadLinks(doc, source, result.Links, Attempt));
         }
         result.CoverageNotes.Add("객체 이름과 Revit에 표시되는 문자형 매개변수를 검사했습니다. 내부 숨김 매개변수와 숫자 서식에서 생성된 표시 문자는 범위 밖입니다.");
-        result.CoverageNotes.Add("뷰 필터(규칙·선택)와 범례 구성요소는 검사와 집계에서 제외했습니다.");
-        result.CoverageNotes.Add("상위 요소와 이름이 같은 내부 종속 요소·작업 평면은 이름을 한 번만 집계했습니다. 패밀리는 지정 카테고리, 작업 평면은 연결 스케치 소유 요소의 카테고리를 표시합니다.");
+        if (placements != null)
+        {
+            result.CoverageNotes.Add("모델 공간에 배치된 요소와 그 요소가 사용하는 유형·패밀리만 검사했습니다. 배치 룸·공간은 포함하고 뷰 전용 주석·뷰·시트·정의·미배치 룸은 제외했습니다.");
+            result.CoverageNotes.Add("배치 요소의 형상·페인트 또는 배치 요소와 사용 유형의 재료 매개변수에서 확인된 재료만 검사했습니다.");
+        }
+        else
+        {
+            result.CoverageNotes.Add("뷰 필터(규칙·선택)와 범례 구성요소는 검사와 집계에서 제외했습니다.");
+            result.CoverageNotes.Add("상위 요소와 이름이 같은 내부 종속 요소·작업 평면은 이름을 한 번만 집계했습니다. 패밀리는 지정 카테고리, 작업 평면은 연결 스케치 소유 요소의 카테고리를 표시합니다.");
+        }
         if (foundSchedule)
             result.CoverageNotes.Add("일람표는 이름과 열 머리글을 검사했습니다. 표의 자유 입력 셀·계산 결과는 이 조회 범위 밖입니다.");
         if (foundAppearance)
@@ -192,15 +209,14 @@ internal static class ValueAuditReader
             result.Issues.Add($"{stage} 중 {failure.Count:N0}건 확인 실패. 첫 사유: {failure.First}");
         return result;
 
-        void ReadElement(Element element)
+        void ReadElement(Element element, bool collectMaterialReferences)
         {
             if (element is FilterElement) return;
             var category = element.Category ?? (element as Family)?.FamilyCategory;
-            if (category?.Id.Value is (long)BuiltInCategory.OST_LegendComponents or
-                (long)BuiltInCategory.OST_PreviewLegendComponents) return;
+            if (ValueAuditPlacements.IsLegendComponent(category)) return;
             var typeId = element is ElementType ? ElementId.InvalidElementId : element.GetTypeId();
             var room = element as Room;
-            if (typeId != ElementId.InvalidElementId && (room == null || room.Location != null))
+            if (placements == null && typeId != ElementId.InvalidElementId && (room == null || room.Location != null))
                 typeUses[typeId.Value] = typeUses.GetValueOrDefault(typeId.Value) + 1;
             var scope = element switch
             {
@@ -257,6 +273,11 @@ internal static class ValueAuditReader
                     var definition = parameter.Definition;
                     if (definition == null) return;
                     using var dataType = definition.GetDataType();
+                    if (collectMaterialReferences && dataType == materialType)
+                    {
+                        if (parameter.HasValue) placements!.AddMaterial(parameter.AsElementId());
+                        return;
+                    }
                     if (dataType != textType && dataType != multilineType && dataType != urlType) return;
                     var value = parameter.AsString();
                     if (!profile.Matches(value)) return;

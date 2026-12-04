@@ -247,4 +247,5 @@ var expandedReview = TypePropertyReviewReader.Read(typeReviewDoc, new TypeProper
 Check(expandedReview.Types.Any(t => t.Name == "미배치" && t.InstanceCount == 0) &&
     expandedReview.Types.Single(t => t.Name == "기본 벽").TypeValues.ContainsKey("IsExternal") &&
     !expandedReview.Types.Any(t => t.InstanceValues.ContainsKey("작업세트")), "설정으로 유형 접두어 전체·미배치·조회 필드 변경");
-Console.WriteLine($"TOTAL {count} PASS · 실제 ParameterReader/CleanupWriter의 API 대역 검사; RVT 저장 검증 아님");
+ValueAuditPlacementTests.Run(Check);
+Console.WriteLine($"TOTAL {count} PASS · 실제 ParameterReader/CleanupWriter/ValueAuditPlacements의 API 대역 검사; RVT 저장 검증 아님");

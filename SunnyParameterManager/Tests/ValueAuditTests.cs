@@ -11,6 +11,9 @@ internal static class ValueAuditTests
         const string json = """{"Version":15,"Name":"ND 값 검토","ValueAudit":{"SearchText":"ND","IgnoreCase":true,"IncludeLinks":true}}""";
         var rule = RulePlanner.Parse(json);
         var settings = rule.ValueAudit!;
+        check(settings.UsesPlacedModelScope && new ValueAuditProfile { SearchText = "nd" }.UsesPlacedModelScope &&
+            !new ValueAuditProfile { SearchText = "Window" }.UsesPlacedModelScope,
+            "기존 ND 룰셋만 배치 요소 범위를 자동으로 사용");
         check(new[] { "standard", "foundatio", "IfcWindow", "IfcWindw", "landscape", "wind", "damand factor",
               "Demand factor", "Send", "STANDARD", "ND01", "창호ND", "ND𐐀", "ND\u0301" }.All(value => !settings.Matches(value)),
               "ND 검토는 단어와 숫자 코드 내부의 ND를 제외");
