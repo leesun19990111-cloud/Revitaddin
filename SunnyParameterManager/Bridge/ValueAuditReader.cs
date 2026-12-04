@@ -131,7 +131,7 @@ internal static class ValueAuditReader
             Attempt("연결된 모델 목록", () => ReadLinks(doc, source, result.Links, Attempt));
         }
         result.CoverageNotes.Add("객체 이름과 Revit에 표시되는 문자형 매개변수를 검사했습니다. 내부 숨김 매개변수와 숫자 서식에서 생성된 표시 문자는 범위 밖입니다.");
-        result.CoverageNotes.Add("뷰에 적용하는 규칙 필터와 선택 필터는 검사에서 제외했습니다.");
+        result.CoverageNotes.Add("뷰 필터(규칙·선택)와 범례 구성요소는 검사와 집계에서 제외했습니다.");
         if (foundSchedule)
             result.CoverageNotes.Add("일람표는 이름과 열 머리글을 검사했습니다. 표의 자유 입력 셀·계산 결과는 이 조회 범위 밖입니다.");
         if (foundAppearance)
@@ -143,11 +143,12 @@ internal static class ValueAuditReader
         void ReadElement(Element element)
         {
             if (element is FilterElement) return;
+            var category = element.Category;
+            if (category?.Id.Value == (long)BuiltInCategory.OST_LegendComponents) return;
             var typeId = element is ElementType ? ElementId.InvalidElementId : element.GetTypeId();
             var room = element as Room;
             if (typeId != ElementId.InvalidElementId && (room == null || room.Location != null))
                 typeUses[typeId.Value] = typeUses.GetValueOrDefault(typeId.Value) + 1;
-            var category = element.Category;
             var scope = element switch
             {
                 Family => "패밀리", Material => "재료", ElementType => "유형",
@@ -155,7 +156,6 @@ internal static class ValueAuditReader
                 ProjectInfo => "프로젝트 정보", TextNote or ModelText => "문자",
                 ParameterElement or GlobalParameter => "매개변수 정의",
                 SketchPlane => "작업 평면",
-                _ when category?.Id.Value == (long)BuiltInCategory.OST_LegendComponents => "범례 구성요소",
                 _ when category == null => "일반 요소",
                 _ => "인스턴스"
             };
@@ -234,8 +234,6 @@ internal static class ValueAuditReader
 
             string Describe()
             {
-                if (scope == "범례 구성요소")
-                    return "범례 뷰에 배치한 모델 유형의 그래픽 견본입니다.";
                 if (scope is not ("일반 요소" or "작업 평면")) return "";
 
                 string detail;
