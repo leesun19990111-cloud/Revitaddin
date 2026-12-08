@@ -31,6 +31,13 @@ public sealed class WorkerClient
         NativeTransferDialog.RestoreWorkerWindow(process.Id);
     }
     public Action<string>? Progress { get; set; }
+    internal Action<string>? StageChanged { get; set; }
+
+    private void ReportStage(string text)
+    {
+        Progress?.Invoke(text);
+        StageChanged?.Invoke(text);
+    }
 
     public async Task Connect(string revitExe)
     {
@@ -53,7 +60,7 @@ public sealed class WorkerClient
         _process = Process.Start(start) ?? throw new InvalidOperationException("작업용 Revit을 시작하지 못했습니다.");
         NeedsAttention = false;
         CanRestartForRead = false;
-        Progress?.Invoke("작업용 Revit 시작 중… 로그인·애드인 확인 창이 나타나면 직접 확인해 주세요. 기존 Revit은 건드리지 않습니다.");
+        ReportStage("작업용 Revit 시작 중… 로그인·애드인 확인 창이 나타나면 직접 확인해 주세요. 기존 Revit은 건드리지 않습니다.");
         try
         {
             var watch = Stopwatch.StartNew();
@@ -68,7 +75,7 @@ public sealed class WorkerClient
                     var state = Protocol.Read<WorkerReady>(ready);
                     if (state.ProcessId != _process.Id || state.ProtocolVersion != Protocol.Version || state.Release != Protocol.Release || state.RevitVersion != "2026")
                         throw new InvalidOperationException("작업용 Revit 연결 모듈의 버전 또는 프로세스가 일치하지 않습니다. 최신 설치기를 실행하세요.");
-                    Connected = true; Progress?.Invoke("전용 Revit 연결 완료 · 대상 파일을 미리 열 필요가 없습니다."); return;
+                    Connected = true; ReportStage("전용 Revit 연결 완료 · 대상 파일을 미리 열 필요가 없습니다."); return;
                 }
                 await Task.Delay(500);
             }
@@ -122,7 +129,7 @@ public sealed class WorkerClient
         if (!started.Success) return started;
         try
         {
-            await NativeTransferDialog.Run(_process!.Id, started.Message, Progress);
+            await NativeTransferDialog.Run(_process!.Id, started.Message, ReportStage);
             return await SendCore(new Request { Operation = "프로젝트 표준 전송 완료", Identity = request.Identity,
                 Path = request.Path, CanonicalPath = request.CanonicalPath, TransferSource = request.TransferSource });
         }
@@ -152,7 +159,10 @@ public sealed class WorkerClient
         {
             request.Token = _token;
             Protocol.Write(Path.Combine(_folder, "request.json"), request, overwrite: false);
+            var taskLabel = request.Path.Length == 0 ? request.Operation : request.Operation + " · " + Path.GetFileName(request.Path);
+            ReportStage(taskLabel + " · 응답 대기");
             var resultPath = Path.Combine(_folder, request.Id + ".result.json");
+            string? previousStage = null;
             var watch = Stopwatch.StartNew();
             var limit = recoveryExit ? TimeSpan.FromSeconds(15) : TimeSpan.FromMinutes(45);
             while (watch.Elapsed < limit)
@@ -195,7 +205,14 @@ public sealed class WorkerClient
                 if (!recoveryExit && File.Exists(error)) throw new InvalidOperationException(Protocol.Read<Response>(error).Message);
                 var progressPath = Path.Combine(_folder, request.Id + ".progress.json");
                 if (File.Exists(progressPath) && TryReadProgress(progressPath, request.Id) is { } progress)
+                {
                     Progress?.Invoke(progress.Stage + $" · {watch.Elapsed:mm\\:ss}");
+                    if (!string.Equals(previousStage, progress.Stage, StringComparison.Ordinal))
+                    {
+                        previousStage = progress.Stage;
+                        StageChanged?.Invoke(progress.Stage);
+                    }
+                }
                 await Task.Delay(750);
             }
             throw new TimeoutException(recoveryExit
@@ -301,7 +318,7 @@ public sealed class WorkerClient
         if (!CanRestartForRead || _sending) throw new InvalidOperationException("조회 전용 재연결을 안전하게 진행할 수 없는 상태입니다.");
         if (_process is { HasExited: false })
         {
-            Progress?.Invoke("조회 메모리 정리 · 빈 작업용 Revit을 정상 종료하는 중…");
+            ReportStage("조회 메모리 정리 · 빈 작업용 Revit을 정상 종료하는 중…");
             var result = await Send(new Request { Operation = "종료" });
             if (!result.Success) throw new InvalidOperationException(result.Message);
             var watch = Stopwatch.StartNew();

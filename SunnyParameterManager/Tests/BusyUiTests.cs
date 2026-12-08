@@ -7,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 internal static class BusyUiTests
 {
@@ -34,11 +35,35 @@ internal static class BusyUiTests
   var scroll = Descendants<ScrollViewer>(list).First();
   list.SelectedIndex = 0;
   var grid = Control<DataGrid>("ValuesGrid"); var beforeRows = grid.ItemsSource;
+  var tabs = Control<TabControl>("MainTabs");
+  var report = Control<TextBox>("ReportBox");
+  var worker = (WorkerClient)typeof(MainWindow).GetField("_worker", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(w)!;
+  void LayoutReport()
+  {
+   var content = (FrameworkElement)w.Content;
+   content.Measure(new Size(1080, 700)); content.Arrange(new Rect(0, 0, 1080, 700)); content.UpdateLayout();
+   w.Dispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(content.UpdateLayout));
+  }
+  bool AtReportEnd(ScrollViewer log) => log.ScrollableHeight > 0 && log.ScrollableHeight - log.VerticalOffset < 1;
   var run = typeof(MainWindow).GetMethod("Run", BindingFlags.Instance | BindingFlags.NonPublic)!;
   var task = (Task)run.Invoke(w, [new Func<Task>(() =>
   {
    check(list.IsEnabled && scroll.IsEnabled && Control<Grid>("WorkspacePanel").IsEnabled, "실제 실행 잠금 중 파일 목록·스크롤 활성");
-   check(new[] { "TopActions", "FileActions", "MainTabs", "WelcomePanel", "ShowAllModelsButton", "ReviewButton", "ApplyButton" }.All(n => !Control<FrameworkElement>(n).IsEnabled), "조회 중 파일 변경·룰셋·편집·저장 잠금 유지");
+   check(new[] { "TopActions", "FileActions", "ValuesTab", "ChangesTab", "GroupRestrictionsTab", "OpenLogsButton", "WelcomePanel", "ShowAllModelsButton", "ReviewButton", "ApplyButton" }.All(n => !Control<FrameworkElement>(n).IsEnabled), "조회 중 파일 변경·룰셋·편집·저장 잠금 유지");
+   check(tabs.SelectedItem == Control<TabItem>("ResultsTab") && report.IsEnabled && report.IsReadOnly,
+       "작업 시작 시 읽기 전용 처리 결과 탭을 활성 상태로 표시");
+   report.AppendText("\n" + string.Join("\n", Enumerable.Range(1, 100).Select(i => $"진행 기록 {i}")) + "\n");
+   LayoutReport();
+   var log = Descendants<ScrollViewer>(report).First();
+   check(AtReportEnd(log), "작업 중 긴 처리 기록이 추가되면 실제 처리 결과 스크롤이 하단에 도달");
+   report.ScrollToHome(); LayoutReport();
+   check(log.VerticalOffset < 1, "다음 진행 기록이 오기 전에는 이전 기록을 볼 수 있음");
+   var stage = (Action<string>)typeof(WorkerClient).GetProperty("StageChanged", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(worker)!;
+   stage("중앙 동기화 시작");
+   worker.Progress?.Invoke("중앙 동기화 시작 · 00:01");
+   LayoutReport();
+   check(AtReportEnd(log) && report.Text.TrimEnd().EndsWith("중앙 동기화 시작") &&
+       Control<TextBlock>("StatusText").Text.EndsWith("00:01"), "실시간 단계는 최신 줄에 표시하고 경과 시간은 상태줄에 갱신");
    reject(() => w.SelectRules(rules), "조회 중 룰셋 교체 방어 유지");
    scroll.ScrollToTop(); list.UpdateLayout();
    scroll.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, -120) { RoutedEvent = Mouse.MouseWheelEvent });
@@ -52,12 +77,18 @@ internal static class BusyUiTests
    check(Control<Button>("StopTaskButton").IsEnabled, "작업 중 잠긴 편집 영역 밖 중지 버튼 활성");
    Call("RequestTaskStop");
    check(!Control<Button>("StopTaskButton").IsEnabled && Control<Button>("StopTaskButton").Content.ToString() == "중지 요청됨" && Control<TextBlock>("StopStatusText").Visibility == Visibility.Visible, "중지 요청 상태 즉시 표시·중복 요청 차단");
-   check(Control<TextBlock>("StopStatusText").Text.Contains("소유권 반환") && list.IsEnabled && !Control<TabControl>("MainTabs").IsEnabled, "중지 요청 중 현재 작업 보호·목록 스크롤 유지");
+   check(Control<TextBlock>("StopStatusText").Text.Contains("소유권 반환") && list.IsEnabled &&
+       report.IsEnabled && !Control<TabItem>("ValuesTab").IsEnabled, "중지 요청 중 현재 작업 보호·결과와 목록 스크롤 유지");
    render(w, "stop-requested-1080", 1080, 700);
    return Task.CompletedTask;
   })])!;
   task.GetAwaiter().GetResult();
-  check(Control<TabControl>("MainTabs").IsEnabled && Control<StackPanel>("FileActions").IsEnabled && Control<StackPanel>("TopActions").IsEnabled, "작업 종료 후 조작 복원");
+  check(Control<TabItem>("ValuesTab").IsEnabled && Control<TabItem>("ChangesTab").IsEnabled &&
+      Control<StackPanel>("FileActions").IsEnabled && Control<StackPanel>("TopActions").IsEnabled, "작업 종료 후 조작 복원");
+  LayoutReport();
+  check(AtReportEnd(Descendants<ScrollViewer>(report).First()), "작업이 끝나기 직전에 추가된 기록도 하단에 표시");
+  report.ScrollToHome(); LayoutReport();
+  check(Descendants<ScrollViewer>(report).First().VerticalOffset < 1, "작업 종료 후에는 이전 결과로 이동 가능");
   check(grid.Items.Cast<ParameterRow>().All(r => r.ModelPath == models[1].Path) && grid.Items.Count > 0, "작업 종료 후 선택 파일과 표시 행 일치");
   check(Control<TextBlock>("QuerySummary").Text.Contains(rules.Name), "조회 후에도 선택 룰셋 이름 유지");
   check(!Control<Button>("StopTaskButton").IsEnabled && Control<TextBlock>("StopStatusText").Text.Contains("미처리 파일"), "중지 처리 종료 후 미처리 항목 보존 안내");

@@ -4,9 +4,9 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const root = path.resolve(__dirname, '..');
-const output = path.join(root, 'SunnyParameterManagerInstaller_out_v0915');
-const zip = path.join(root, 'SunnyParameterManager_Installer_v.0.9.15.zip');
-const scratch = path.join(root, 'SunnyParameterManager', 'Build', 'v0915');
+const output = path.join(root, 'SunnyParameterManagerInstaller_out_v0917');
+const zip = path.join(root, 'SunnyParameterManager_Installer_v.0.9.17.zip');
+const scratch = path.join(root, 'SunnyParameterManager', 'Build', 'v0917');
 const extras = ['먼저 읽어주세요.md', '룰셋 파일 안내.md', '연습용.sunnyrules.json', '중앙모델_분리재생성.sunnyrules.json', '프로젝트매개변수_표준전송.sunnyrules.json', '빌드정보.json'];
 const sha = data => crypto.createHash('sha256').update(data).digest('hex').toUpperCase();
 const files = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? files(path.join(dir, e.name)) : [path.join(dir, e.name)]);
@@ -37,26 +37,26 @@ if (!packageOnly && (fs.existsSync(output) || fs.existsSync(zip))) throw Error('
 if (!packageOnly) {
 fs.mkdirSync(scratch, { recursive: true });
 dotnet(['run', '--project', 'SunnyParameterManager/Tests/SunnyParameterManager.Tests.csproj', '-c', 'Release',
-  '-p:IntermediateOutputPath=obj/Tests0915/', '-p:OutputPath=bin/Tests0915/']);
+  '-p:IntermediateOutputPath=obj/Tests0917/', '-p:OutputPath=bin/Tests0917/']);
 dotnet(['run', '--project', 'SunnyParameterManager/LifecycleTests/SunnyParameterManager.LifecycleTests.csproj', '-c', 'Release',
-  '-p:IntermediateOutputPath=obj/Release0915/', '-p:OutputPath=bin/Release0915/']);
+  '-p:IntermediateOutputPath=obj/Release0917/', '-p:OutputPath=bin/Release0917/']);
 dotnet(['run', '--project', 'SunnyParameterManager/MaterialTests/SunnyParameterManager.MaterialTests.csproj', '-c', 'Release',
-  '-p:IntermediateOutputPath=obj/Material0915/', '-p:OutputPath=bin/Material0915/']);
+  '-p:IntermediateOutputPath=obj/Material0917/', '-p:OutputPath=bin/Material0917/']);
 dotnet(['run', '--project', 'SunnyParameterManager/ReaderTests/SunnyParameterManager.ReaderTests.csproj', '-c', 'Release',
-  '-p:IntermediateOutputPath=obj/Reader0915/', '-p:OutputPath=bin/Reader0915/']);
+  '-p:IntermediateOutputPath=obj/Reader0917/', '-p:OutputPath=bin/Reader0917/']);
 dotnet(['run', '--project', 'SunnyParameterManager/LinkTests/SunnyParameterManager.LinkTests.csproj', '-c', 'Release',
-  '-p:IntermediateOutputPath=obj/Links0915/', '-p:OutputPath=bin/Links0915/']);
+  '-p:IntermediateOutputPath=obj/Links0917/', '-p:OutputPath=bin/Links0917/']);
 dotnet(['run', '--project', 'SunnyParameterManager/WorkerTests/SunnyParameterManager.WorkerTests.csproj', '-c', 'Release',
-  '-p:IntermediateOutputPath=obj/Worker0915/', '-p:OutputPath=bin/Worker0915/']);
+  '-p:IntermediateOutputPath=obj/Worker0917/', '-p:OutputPath=bin/Worker0917/']);
 dotnet(['run', '--project', 'SunnyParameterManager/DefinitionTests/SunnyParameterManager.DefinitionTests.csproj', '-c', 'Release',
-  '-p:IntermediateOutputPath=obj/Definitions0915/', '-p:OutputPath=bin/Definitions0915/']);
+  '-p:IntermediateOutputPath=obj/Definitions0917/', '-p:OutputPath=bin/Definitions0917/']);
 dotnet(['publish', 'SunnyParameterManager/Desktop/SunnyParameterManager.Desktop.csproj', '-c', 'Release',
-  '-p:IntermediateOutputPath=obj/Publish0915/', '-p:OutputPath=bin/Publish0915/', '-o', path.join(scratch, 'Desktop')]);
+  '-p:IntermediateOutputPath=obj/Publish0917/', '-p:OutputPath=bin/Publish0917/', '-o', path.join(scratch, 'Desktop')]);
 dotnet(['build', 'SunnyParameterManager/Bridge/SunnyParameterManager.Bridge.csproj', '-c', 'Release',
-  '-p:IntermediateOutputPath=obj/Bridge0915/', '-p:OutputPath=bin/Bridge0915/', '-o', path.join(scratch, 'Bridge')]);
+  '-p:IntermediateOutputPath=obj/Bridge0917/', '-p:OutputPath=bin/Bridge0917/', '-o', path.join(scratch, 'Bridge')]);
 dotnet(['publish', 'SunnyToolsInstaller/SunnyToolsInstaller.csproj', '-c', 'Release', '-p:ParameterManagerOnly=true',
-  '-p:BaseIntermediateOutputPath=obj/ParameterManager0915/', '-p:MSBuildProjectExtensionsPath=obj/ParameterManager0915/',
-  '-p:BaseOutputPath=bin/ParameterManager0915/', '-o', output]);
+  '-p:BaseIntermediateOutputPath=obj/ParameterManager0917/', '-p:MSBuildProjectExtensionsPath=obj/ParameterManager0917/',
+  '-p:BaseOutputPath=bin/ParameterManager0917/', '-o', output]);
 }
 const payload = path.join(output, 'ParameterManager');
 fs.mkdirSync(path.join(payload, 'Bridge'), { recursive: true });
@@ -81,7 +81,7 @@ for (const file of files(path.join(root, 'SunnyParameterManager'))) {
   if (!/[/\\](bin|obj|Build)[/\\]/.test(file) && /\.(cs|csproj|xaml|cjs|ps1)$/.test(file)) sourceChecks[rel(root, file)] = sha(fs.readFileSync(file));
 }
 for (const name of ['Program.cs', 'ParameterManagerInstaller.cs', 'SunnyToolsInstaller.csproj']) sourceChecks['SunnyToolsInstaller/' + name] = sha(fs.readFileSync(path.join(root, 'SunnyToolsInstaller', name)));
-fs.writeFileSync(path.join(output, '빌드정보.json'), JSON.stringify({ version: '0.9.15', builtUtc: new Date().toISOString(), tests: 'Core/WPF·Lifecycle·Material·Reader·Links·Worker·Definition 전체 (빌드 전 실행)', liveRevitTested: false, liveDiagnostic: '파일 구분별 ND 허용 항목, 편집 미배치 제외 및 배치 수를 테스트했다. 운영 RVT 저장·동기화는 실행하지 않았다.', sourceChecks }, null, 2));
+fs.writeFileSync(path.join(output, '빌드정보.json'), JSON.stringify({ version: '0.9.17', builtUtc: new Date().toISOString(), tests: 'Core/WPF·Lifecycle·Material·Reader·Links·Worker·Definition 전체 (빌드 전 실행)', liveRevitTested: false, liveDiagnostic: 'WPF에서 여러 번의 파일 등록, 미조회 건수, 조회 버튼 활성 상태와 실패 파일 제외를 테스트했다.', sourceChecks }, null, 2));
 // 보안 제품이 폴더 열거 시 만드는 임시 미끼 파일을 읽거나 배포하지 않는다. 검증한 파일만 지정한다.
 const archiveFiles = ['SunnyTools_Install.exe', 'SunnyTools_Install.pdb', ...extras, 'ParameterManager/files.sha256.json', ...Object.keys(hashes).map(n => 'ParameterManager/' + n)];
 archive('Create');

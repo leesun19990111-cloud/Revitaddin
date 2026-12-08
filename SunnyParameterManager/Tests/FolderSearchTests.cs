@@ -74,10 +74,22 @@ internal static class FolderSearchTests
         ((TextBox)main.FindName("ValueBox")).Text = "보존할 값";
         typeof(MainWindow).GetMethod("StageValues", flags)!.Invoke(main, [main, new RoutedEventArgs()]);
         List<string> Register(params string[] paths) => (List<string>)typeof(MainWindow).GetMethod("RegisterModels", flags)!.Invoke(main, [paths])!;
-        check(Register(first, first, sub).Count == 2, "폴더 선택 신규 경로만 중복 없이 등록");
+        var readButton = (Button)main.FindName("ReadButton");
+        var fileSummary = (TextBlock)main.FindName("FileSummary");
+        check(!readButton.IsEnabled, "미조회 파일이 없으면 조회 버튼 비활성");
+        check(Register(first, first).Count == 1 && Register(sub).Count == 1, "여러 차례 선택한 신규 경로만 중복 없이 누적 등록");
+        check(readButton.IsEnabled && fileSummary.Text.Contains("조회 대기 2개"), "누적 등록 파일을 상단 조회로 실행할 수 있음");
         check(Register(first).Count == 0, "기존 등록 파일만 선택하면 재조회 없음");
         check(((DataGrid)main.FindName("EditsGrid")).Items.Count == 1, "파일 추가 시 기존 변경 예정 보존");
-        check(((ListBox)main.FindName("ModelsList")).Items.Cast<ModelItem>().Where(m => m.Path == first || m.Path == sub).All(m => m.Snapshot == null), "경로 등록은 실제 Revit 열기/저장 없음");
+        var registered = ((ListBox)main.FindName("ModelsList")).Items.Cast<ModelItem>().Where(m => m.Path == first || m.Path == sub).ToList();
+        check(registered.All(m => m.Snapshot == null), "경로 등록은 실제 Revit 열기/저장 없음");
+        void RefreshReadButton() => typeof(MainWindow).GetMethod("UpdatePending", flags)!.Invoke(main, null);
+        registered[0].ReadFailed = true;
+        RefreshReadButton();
+        check(readButton.IsEnabled && fileSummary.Text.Contains("조회 대기 1개"), "실패한 파일을 제외한 미조회 파일은 계속 조회 가능");
+        registered[1].ReadFailed = true;
+        RefreshReadButton();
+        check(!readButton.IsEnabled, "실패 파일만 남으면 별도 다시 조회 동작 사용");
         bool invalid = false;
         try { Register(same, Path.Combine(root, "없음.rvt")); } catch (TargetInvocationException ex) when (ex.InnerException is InvalidOperationException) { invalid = true; }
         check(invalid && !((ListBox)main.FindName("ModelsList")).Items.Cast<ModelItem>().Any(m => m.Path == same), "사라진 파일 포함이면 부분 등록 없이 보류");

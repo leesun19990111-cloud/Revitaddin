@@ -7,6 +7,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Threading;
 
 namespace SunnyParameterManager.Desktop;
 
@@ -49,6 +50,7 @@ public partial class MainWindow : Window
     private bool _batchReviewed;
     private bool _initialized, _filtering, _busy, _sample, _selecting;
     private bool _stopRequested;
+    private DispatcherOperation? _reportScroll;
     private bool _centralRebuildReviewed;
     private bool _transferReviewed;
     private ModelItem? _transferSource;
@@ -60,6 +62,10 @@ public partial class MainWindow : Window
         Title = "Sunny · 매개변수 관리자 " + Protocol.Release;
         ModelsList.ItemsSource = _models; SourceCombo.ItemsSource = _models;
         _worker.Progress = text => StatusText.Text = text;
+        _worker.StageChanged = stage =>
+        {
+            if (_busy) ReportBox.AppendText($"\n[{DateTime.Now:HH:mm:ss}] {stage}\n");
+        };
         _initialized = true;
         UpdatePending();
     }
@@ -87,10 +93,28 @@ public partial class MainWindow : Window
         _busy = busy;
         if (busy) { _stopRequested = false; StopStatusText.Text = ""; StopStatusText.Visibility = Visibility.Collapsed; }
         StopTaskButton.IsEnabled = busy; StopTaskButton.Content = "작업중지";
-        // 목록 자체는 활성 상태로 두어 휠·스크롤바·키보드 탐색을 허용한다.
-        // 파일/룰셋 변경과 입력·저장은 조회 중에도 계속 잠근다.
-        TopActions.IsEnabled = MainTabs.IsEnabled = FileActions.IsEnabled = WelcomePanel.IsEnabled = ShowAllModelsButton.IsEnabled = !busy;
-        if (busy) { ApplyButton.IsEnabled = false; ReviewButton.IsEnabled = false; }
+        // 목록과 처리 결과는 조회 중에도 읽을 수 있다. 변경을 만드는 탭과 명령만 잠근다.
+        TopActions.IsEnabled = FileActions.IsEnabled = WelcomePanel.IsEnabled = ShowAllModelsButton.IsEnabled = !busy;
+        ValuesTab.IsEnabled = ChangesTab.IsEnabled = GroupRestrictionsTab.IsEnabled = OpenLogsButton.IsEnabled = !busy;
+        if (busy)
+        {
+            WelcomePanel.Visibility = Visibility.Collapsed;
+            MainTabs.SelectedItem = ResultsTab;
+            QueueReportScroll();
+            ApplyButton.IsEnabled = false;
+            ReviewButton.IsEnabled = false;
+        }
+    }
+
+    private void ReportChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_busy) QueueReportScroll();
+    }
+
+    private void QueueReportScroll()
+    {
+        if (_reportScroll is { Status: DispatcherOperationStatus.Pending }) return;
+        _reportScroll = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(ReportBox.ScrollToEnd));
     }
     private ModelItem? InterruptedModel(Request? request) =>
         request?.Operation is "적용" or "중앙 재생성" or "링크 삭제" or "프로젝트 매개변수 전송" or "프로젝트 표준 전송 완료"
@@ -131,7 +155,6 @@ public partial class MainWindow : Window
         var details = string.Join("\n\n", lines);
         MainTabs.SelectedIndex = 2;
         ReportBox.AppendText("\n[" + DateTime.Now.ToString("HH:mm:ss") + "] 이전 작업 확인\n" + details + "\n");
-        ReportBox.ScrollToEnd();
         var nextStep = !review.CanContinue
             ? "결과가 도착하거나 해당 Revit을 정상 종료한 뒤 다시 확인하세요."
             : "다음 작업은 새 Revit에 연결합니다. 이전 작업 대상에는 재조회 전까지 다시 적용하지 않습니다. 열린 복구 모델이 있으면 작업용 Revit에서 직접 확인하고 닫아주세요.";
@@ -173,28 +196,23 @@ public partial class MainWindow : Window
         return _edits.Count == 0 || MessageBox.Show(this, "아직 적용하지 않은 변경 예정 목록을 버릴까요? 작업 저장으로 따로 보관할 수 있습니다.", "변경 예정 확인", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
     }
 
-    private async void AddModels(object sender, RoutedEventArgs e)
+    private void AddModels(object sender, RoutedEventArgs e)
     {
         if (_busy) return;
-        List<string> added = [];
         Guard(() =>
         {
-        var dialog = new OpenFileDialog { Filter = "Revit 모델 (*.rvt)|*.rvt", Multiselect = true, Title = "매개변수를 읽고 수정할 모델 선택" };
-        if (dialog.ShowDialog(this) != true) return;
-        added = RegisterModels(dialog.FileNames);
+            var dialog = new OpenFileDialog { Filter = "Revit 모델 (*.rvt)|*.rvt", Multiselect = true, Title = "목록에 추가할 Revit 모델 선택" };
+            if (dialog.ShowDialog(this) == true) RegisterModels(dialog.FileNames);
         });
-        if (added.Count > 0) await ReadRegisteredModels(true, added);
     }
-    private async void AddModelsFromFolders(object sender, RoutedEventArgs e)
+    private void AddModelsFromFolders(object sender, RoutedEventArgs e)
     {
         if (_busy) return;
-        List<string> added = [];
         Guard(() =>
         {
             var dialog = new FolderSearchWindow(_sample ? [] : _models.Select(m => m.Path)) { Owner = this, Resources = Resources };
-            if (dialog.ShowDialog() == true) added = RegisterModels(dialog.SelectedPaths);
+            if (dialog.ShowDialog() == true) RegisterModels(dialog.SelectedPaths);
         });
-        if (added.Count > 0) await ReadRegisteredModels(true, added);
     }
     private List<string> RegisterModels(IEnumerable<string> paths)
     {
@@ -210,7 +228,13 @@ public partial class MainWindow : Window
         if (added.Count > 0) InvalidateProjectTransfer();
         if (SourceCombo.SelectedIndex < 0) SourceCombo.SelectedIndex = 0;
         ModelsList.UnselectAll(); MainTabs.SelectedIndex = 0;
-        RefreshFields(); UpdatePending(); return added;
+        RefreshFields(); UpdatePending();
+        if (added.Count > 0)
+        {
+            var action = _loadedRules?.ValueAudit == null ? "조회" : "값 검토 · 엑셀 저장";
+            StatusText.Text = $"{added.Count:N0}개 파일을 추가했습니다. 파일을 모두 추가한 뒤 상단의 ‘{action}’을 누르세요.";
+        }
+        return added;
     }
     private void RemoveModel(object sender, RoutedEventArgs e) => Guard(() =>
     {
@@ -293,7 +317,7 @@ public partial class MainWindow : Window
         }
         RefreshFields(); UpdatePending();
     }
-    private async void ContinueUnreadModels(object sender, RoutedEventArgs e)
+    private async void ReadUnreadModels(object sender, RoutedEventArgs e)
     {
         if (_busy || _sample) return;
         var paths = _models.Where(m => m.Snapshot == null && !m.ReadFailed).Select(m => m.Path).ToList();
@@ -309,6 +333,7 @@ public partial class MainWindow : Window
         }
         _batchReviewed = false;
         if (_loadedRules?.ProjectParameterTransfer == true) InvalidateProjectTransfer();
+        var previousTab = MainTabs.SelectedItem;
         bool completed = false;
         await Run(async () =>
         {
@@ -352,7 +377,7 @@ public partial class MainWindow : Window
             }, failure => MessageBox.Show(this,
                 $"파일을 조회하지 못했습니다.\n\n{System.IO.Path.GetFileName(failure.Path)}\n{failure.Message}\n\n실패한 파일은 건너뛰고 나머지 {failure.Remaining}개 파일을 계속 조회할까요?" +
                 (failure.RestartRequired ? "\n\n계속하면 빈 작업용 Revit을 정상 종료하고 새로 연결합니다." : "") +
-                "\n‘아니요’를 눌러도 기존 결과와 변경 예정은 유지합니다. 이후 ‘파일 관리 → 미조회 파일 계속 조회’로 이어갈 수 있습니다.",
+                "\n‘아니요’를 눌러도 기존 결과와 변경 예정은 유지합니다. 이후 상단의 ‘조회’로 이어갈 수 있습니다.",
                 "조회 실패 · 계속 진행 확인", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes,
                 () => _worker.RestartForReadFailure(RevitPathBox.Text.Trim()), message =>
                 {
@@ -361,11 +386,11 @@ public partial class MainWindow : Window
                 }, () => _stopRequested);
             RefreshFields();
             StatusText.Text = batch.Blocked ? $"조회 중단 · 작업용 Revit 확인 필요. 남은 파일 {batch.Remaining}개와 기존 결과·변경 예정은 유지됩니다." : batch.Stopped
-                ? $"조회 중지 · 처리 {batch.Attempted}개 / 실패 {batch.Failed}개 / 미처리 {batch.Remaining}개. ‘미조회 파일 계속 조회’로 이어갈 수 있습니다."
+                ? $"조회 중지 · 처리 {batch.Attempted}개 / 실패 {batch.Failed}개 / 미처리 {batch.Remaining}개. 상단의 ‘조회’로 이어갈 수 있습니다."
                 : _models.All(m => m.Snapshot != null)
                 ? "파일을 읽었습니다. 룰셋 변경 검토 또는 직접 입력을 진행하세요."
-                : $"이번 조회 실패 {batch.Failed}개 · 남은 파일 {batch.Remaining}개. 처리 결과를 확인하세요. 미조회 파일은 ‘파일 관리 → 미조회 파일 계속 조회’로 이어갈 수 있습니다.";
-            if (_models.Any(m => m.Snapshot == null)) MainTabs.SelectedIndex = 2;
+                : $"이번 조회 실패 {batch.Failed}개 · 남은 파일 {batch.Remaining}개. 처리 결과를 확인하세요. 상단의 ‘조회’로 미조회 파일을 읽을 수 있습니다.";
+            MainTabs.SelectedItem = _models.Any(m => m.Snapshot == null) ? ResultsTab : previousTab;
             completed = !batch.Blocked && !batch.Stopped && !_worker.NeedsAttention;
         });
         if (completed && _loadedRules != null && !_loadedRules.ProjectParameterTransfer && _models.Count > 0 && _models.All(m => m.Snapshot != null && !m.Snapshot.RequiresRequery))
@@ -950,9 +975,12 @@ public partial class MainWindow : Window
         ApplyButton.Content = _loadedRules?.ProjectParameterTransfer == true ? "프로젝트 매개변수 전송 · 중앙 동기화" : _loadedRules?.RebuildCentral == true ? "새 중앙으로 교체 · 동기화" : "RVT에 저장 · 중앙 동기화";
         ReviewButton.IsEnabled = !_busy && (_loadedRules?.ProjectParameterTransfer == true ? _transferReviewed : rebuildReady || _edits.Count > 0);
         ReviewButton.Content = _loadedRules?.ProjectParameterTransfer == true ? $"③ 기본 전송 검토 ({transferCount:N0})" : rebuildReady ? $"③ 중앙 재생성 검토 ({_models.Count:N0})" : $"③ 변경 내용 확인 ({_edits.Count:N0})";
-        WelcomePanel.Visibility = _models.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        WelcomePanel.Visibility = _models.Count == 0 && !_busy ? Visibility.Visible : Visibility.Collapsed;
         RulesButton.IsEnabled = !_busy;
         AddRulesButton.IsEnabled = !_busy && _loadedRules != null && _loadedRules.ValueAudit == null;
+        var unreadCount = _models.Count(m => m.Snapshot == null && !m.ReadFailed);
+        ReadButton.Visibility = _loadedRules?.ValueAudit == null ? Visibility.Visible : Visibility.Collapsed;
+        ReadButton.IsEnabled = !_busy && !_sample && unreadCount > 0;
         ReviewRulesButton.Content = _loadedRules?.ValueAudit != null ? "값 검토 · 엑셀 저장" : "룰셋 변경 검토";
         ReviewRulesButton.IsEnabled = !_busy && _loadedRules != null && (_loadedRules.ProjectParameterTransfer
             ? _models.Count > 1 : _models.Count > 0 && (_loadedRules.ValueAudit != null || _models.All(m => m.Snapshot != null && !m.Snapshot.RequiresRequery)));
@@ -968,9 +996,10 @@ public partial class MainWindow : Window
         QuerySummary.ToolTip = QuerySummary.Text + "\n선택 조회에 없는 항목은 미조회이며 빈 값이 아닙니다. RVT 자체를 여는 시간은 별도로 필요합니다.";
         if (_additionalRules.Count > 0) QuerySummary.Text = $"룰셋 {_additionalRules.Count + 1}개 선택 · {selectedNames}";
         QuerySummary.ToolTip = selectedNames;
-        FileSummary.Text = _models.Count == 0 ? "수정할 파일을 고르면 자동으로 읽어옵니다." : _loadedRules?.ProjectParameterTransfer == true ?
+        FileSummary.Text = _models.Count == 0 ? "파일을 모두 추가한 뒤 조회하세요." : _loadedRules?.ProjectParameterTransfer == true ?
             $"{_models.Count}개 파일 · 정의 조회 {_models.Count(m => m.Snapshot?.Definitions != null)}개 · 기준 선택: {(SourceCombo.SelectedItem as ModelItem)?.Title ?? "없음"}" :
-            $"{_models.Count}개 파일 · {_models.Count(m => m.Snapshot != null)}개 읽음" + (_sample ? " · 연습 중 (실제 저장 불가)" : "");
+            $"{_models.Count}개 파일 · {_models.Count(m => m.Snapshot != null)}개 읽음" +
+            (_sample ? " · 연습 중 (실제 저장 불가)" : unreadCount > 0 && _loadedRules?.ValueAudit == null ? $" · 조회 대기 {unreadCount:N0}개" : "");
     }
     private void GroupSearchChanged(object sender, TextChangedEventArgs e) { if (_initialized) RefreshGroupRestrictions(); }
     private void RefreshGroupRestrictions()
