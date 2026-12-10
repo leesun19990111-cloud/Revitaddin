@@ -65,7 +65,7 @@ namespace Autodesk.Revit.DB
  }
  public class ElementType : Element { public string FamilyName { get; set; } = "패밀리"; public bool CanBeRenamed { get; set; } = true; }
  public class Group : Element { }
- public class Family : Element { public bool IsInPlace { get; set; } }
+ public class Family : Element { public bool IsInPlace { get; set; } public Category? FamilyCategory => Category; }
  public class FamilySymbol : ElementType { public Family Family { get; init; } = new(); }
  public class HostObjAttributes : ElementType { public CompoundStructure? Structure { get; set; } = new(); public CompoundStructure? GetCompoundStructure() => Structure; }
  public class CompoundStructure : IDisposable { public double Width { get; set; } = 1; public bool IsVerticallyCompound { get; set; } public bool Homogeneous { get; set; } = true; public int VariableLayerIndex { get; set; } = -1; public List<ElementId> LayerMaterials { get; } = []; public int LayerCount => LayerMaterials.Count; public ElementId GetMaterialId(int index) => LayerMaterials[index]; public bool IsVerticallyHomogeneous() => Homogeneous; public double GetWidth() => Width; public void Dispose() { } }

@@ -28,6 +28,7 @@ public sealed class RuleSet
     public bool RoomReview { get; set; }
     public TypePropertyReviewProfile? TypePropertyReview { get; set; }
     public ValueAuditProfile? ValueAudit { get; set; }
+    public LibraryCodeRenameProfile? LibraryCodeRename { get; set; }
     public bool GuardhouseRooms { get; set; }
 }
 
@@ -114,6 +115,17 @@ public static class RulePlanner
 
     public static void Validate(RuleSet? file)
     {
+        if (file?.Version == 16 || file?.LibraryCodeRename != null)
+        {
+            if (file.Version != 16 || file.LibraryCodeRename == null || string.IsNullOrWhiteSpace(file.Name) ||
+                file.Rules?.Count != 0 || file.Kac != null || file.Space != null || file.Spec != null ||
+                file.Cleanup || file.PreserveWorksets?.Count != 0 || file.MaterialAudit || file.TypeCodeFix ||
+                file.ProjectBasePointAudit || file.RebuildCentral || file.ProjectParameterTransfer || file.RoomUse != null ||
+                file.RoomReview || file.TypePropertyReview != null || file.ValueAudit != null || file.GuardhouseRooms)
+                throw new InvalidOperationException("패밀리·유형 코드는 버전 16 룰셋으로 지정하세요.");
+            file.LibraryCodeRename.Validate();
+            return;
+        }
         if (file?.Version == 15 || file?.ValueAudit != null)
         {
             if (file.Version != 15 || file.ValueAudit == null || string.IsNullOrWhiteSpace(file.Name) ||
@@ -248,6 +260,7 @@ public static class RulePlanner
         if (file.Version is not (4 or 7) && pending.Any(e => e.KacCleanup)) throw new InvalidOperationException("유형 정리와 다른 룰셋은 별도로 적용하세요. 기존 변경은 보존했습니다.");
         if (file.Version == 4) return CleanupPlanner.Plan(available, pending, file.PreserveWorksets);
         if (file.Version == 7) return TypeCodePlanner.Plan(available, pending);
+        if (file.Version == 16) return LibraryCodeRenames.Plan(file.LibraryCodeRename!, available, pending);
         if (file.Version == 2) return KacRulePlanner.Plan(file, available, pending, sample);
         if (file.Version == 3) return SpaceRulePlanner.Plan(file, available, pending);
         if (file.Version == 11) return RoomUsePlanner.Plan(file, available, pending);

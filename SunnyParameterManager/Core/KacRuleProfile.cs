@@ -20,6 +20,7 @@ public sealed class KacRuleProfile
     // 빈 값은 기존 유지 정책. ND는 기존 KAC 대상의 재료 미확인에만 적용한다.
     public string UnresolvedMaterialValue { get; set; } = "";
     // 기존 '층' 텍스트만 정리한다. 레벨 참조나 빈 값을 추정해 채우지 않는다.
+    public bool FillMissingOnly { get; set; }
     public bool ReportUnfilled { get; set; }
     public bool NormalizeFloorName { get; set; }
     public List<string> SelectedFields { get; set; } = [];
@@ -139,6 +140,7 @@ public static class KacRulePlanner
             var owner = info.FirstOrDefault() ?? new ParameterRow { ModelPath = modelPath, ModelTitle = Path.GetFileNameWithoutExtension(path), Scope = "프로젝트 정보" };
             void Report(string reason, string? expected = null, bool planned = false) =>
                 plan.RecordKacBlanks(profile, owner, candidates, "건축물번호", expected, reason, planned);
+            if (profile.FillMissingOnly && PreservePopulated(candidates, pending)) continue;
             if (coded == null)
             {
                 Report("중앙파일명에서 관리코드·소유구분을 확인할 수 없습니다.");
@@ -172,7 +174,16 @@ public static class KacRulePlanner
         }
     }
 
-    public static RulePlan Plan(RuleSet file, IEnumerable<ParameterRow> available, IEnumerable<ValueEdit> pending, bool sample)
+    private static bool PreservePopulated(List<ParameterRow> candidates, Dictionary<string, ValueEdit> pending)
+    {
+        foreach (var row in candidates.Where(r => !KacBlankItem.IsBlank(r)))
+            if (pending.ContainsKey(row.Key))
+                throw new InvalidOperationException(row.ModelTitle + " / " + row.Name + ": 기존 값이 있는 항목의 변경 예정이 있습니다. 해당 변경을 제외한 뒤 공란 보완을 다시 검토하세요.");
+        return candidates.Count == 1 && !KacBlankItem.IsBlank(candidates[0]);
+    }
+
+    public static RulePlan Plan(RuleSet file, IEnumerable<ParameterRow> available, IEnumerable<ValueEdit> pending, bool sample,
+        IReadOnlyDictionary<(string Model, string Owner), string>? renamedTypes = null)
     {
         var profile = file.Kac!;
         var plan = new RulePlan();
@@ -204,7 +215,7 @@ public static class KacRulePlanner
         var ifcs = profile.Ifc.OrderByDescending(x => x.Prefix.Length).ToList();
         var pendingByKey = pending.ToDictionary(e => e.Original.Key);
         var notes = new List<string>();
-        var all = available.ToList();
+        var all = available.Where(r => !LibraryCodeRenames.IsNameKey(r.ParameterKey)).ToList();
         var types = all.Where(r => r.Scope == "유형").GroupBy(r => (r.ModelPath.ToUpperInvariant(), r.OwnerId))
             .ToDictionary(g => g.Key, g => g.ToList());
         // 실제 소속 유형이 일치하는 배치 요소의 필드만 반대 범위의 존재 근거로 쓴다.
@@ -224,7 +235,9 @@ public static class KacRulePlanner
         {
             var rows = owner.ToList(); var first = rows[0];
             var instance = first.Scope == "인스턴스";
-            var code = TypeCode(first.TypeName);
+            var typeId = instance ? first.TypeOwnerId : first.OwnerId;
+            var projectedName = renamedTypes?.GetValueOrDefault((owner.Key.Item1, typeId));
+            var code = TypeCode(projectedName ?? first.TypeName);
             void RecordPresentBlanks(string reason)
             {
                 if (!profile.ReportUnfilled) return;
@@ -275,6 +288,7 @@ public static class KacRulePlanner
                     notes.Add($"{label} / {name}: 확인 필요 — {why}. 기존값 유지");
                     plan.RecordKacBlanks(profile, first, candidates, name, value, why);
                 }
+                if (profile.FillMissingOnly && PreservePopulated(candidates, pendingByKey)) return;
                 if (string.IsNullOrWhiteSpace(value)) { Skip(basis); return; }
                 if (candidates.Count != 1) { Skip($"{first.Scope} 매개변수 {candidates.Count}개 · {basis}"); return; }
                 var row = candidates[0];
@@ -289,6 +303,7 @@ public static class KacRulePlanner
                 {
                     plan.RecordKacBlanks(profile, first, candidates, name, value, basis, planned: true);
                     edit.MaterialSource = material;
+                    edit.ExpectedLibraryTypeName = projectedName;
                     edit.Reason = $"룰셋: {file.Name} / {code} / {basis}";
                     plan.Edits.Add(edit);
                     changed[name]++;
@@ -345,6 +360,7 @@ public static class KacRulePlanner
         if (changed.ContainsKey("층")) plan.Notes.Add($"층: 빈 값 {emptyFloors:N0}개 유지. 각 유형/요소의 현재 텍스트만 정리하며 실제 레벨·위치·높이는 변경하지 않습니다.");
         if (changed.ContainsKey("재료명") && profile.UnresolvedMaterialValue == "ND") plan.Notes.Add($"재료 미확인 → ND 변경 예정 {materialFallbacks:N0}개. 기존 KAC 대상만 적용하며, 재료 조회 실패·정보 누락·실제 읽기전용은 제외합니다.");
         plan.Notes.Add(profile.InstanceFields.Count == 0 ? "유형 매개변수만 변경합니다." : "배치 요소 추가 대상: " + string.Join(", ", fields.Where(profile.InstanceFields.Contains)) + ". 실제 유형 식별자로 연결합니다.");
+        if (profile.FillMissingOnly) plan.Notes.Add("공란 보완: 조회 시 값이 있던 매개변수는 유지합니다.");
         if (profile.Buildings.Count > 0) PlanBuildingNumbers(profile, all, pendingByKey, plan);
         plan.Notes.Add("확인 필요 항목은 기존값을 유지합니다.");
         plan.Notes.AddRange(notes);

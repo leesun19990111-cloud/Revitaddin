@@ -12,7 +12,8 @@ internal static class StairTypeNames
 
     internal static List<Expected> Capture(Document doc, IReadOnlyCollection<ValueEdit> edits)
     {
-        var names = edits.Where(e => e.KacCleanup && e.Original.ParameterKey == CleanupPlanner.NameKey)
+        var names = edits.Where(e => e.KacCleanup && e.Original.ParameterKey == CleanupPlanner.NameKey ||
+            e.LibraryCodeRename != null && e.Original.ParameterKey == LibraryCodeRenames.TypeKey)
             .ToDictionary(e => e.Original.OwnerId, e => e.Value);
         var result = new List<Expected>();
         foreach (var group in edits.Where(e => e.Original.TypeOwnerId.Length > 0).GroupBy(e => e.Original.TypeOwnerId))

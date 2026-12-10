@@ -47,6 +47,11 @@ internal sealed class ParameterReader(Document doc, ModelSnapshot model)
             return [];
         }
         var result = new List<ParameterRow>();
+        if (query?.IncludeLibraryCodeRename == true)
+        {
+            result.AddRange(LibraryNameWriter.Read(doc, model));
+            if (query.Names.Count == 1 && query.Names[0] == LibraryCodeRenames.QueryName) return result;
+        }
         // 프로젝트 정보만 필요하면 모델 전체의 요소 수집을 하지 않는다.
         bool roomOnly = query?.IncludeRoomUse == true && !query.IncludeOtherElements;
         var elements = (query == null || query.Scopes.Contains("유형") ? new FilteredElementCollector(doc).WhereElementIsElementType().Cast<Element>() : Enumerable.Empty<Element>())

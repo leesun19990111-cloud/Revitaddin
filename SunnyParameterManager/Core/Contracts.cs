@@ -6,7 +6,7 @@ namespace SunnyParameterManager.Core;
 public static class Protocol
 {
     public const int Version = 1;
-    public const string Release = "0.9.17";
+    public const string Release = "0.9.18";
     public static readonly JsonSerializerOptions Json = new() { WriteIndented = false };
     public static string SessionsRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SunnyTools", "ParameterManager", "Sessions");
     public static string SessionFolder(string id) => Path.Combine(SessionsRoot, Guid.ParseExact(id, "N").ToString("N"));
@@ -145,6 +145,8 @@ public sealed class ParameterRow
     public string ChoiceCatalog { get; set; } = "";
     public MaterialEvidence? OuterMaterial { get; set; }
     public CleanupEvidence? Cleanup { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LibraryNameGroup { get; set; }
     public bool IdentityDataParameter { get; set; }
     public GroupEditEvidence? GroupEdit { get; set; }
     // 프로젝트 정보 매개변수의 표시 그룹. 다른 모델에 같은 공유 매개변수를 추가할 때 기준으로만 쓴다.
@@ -196,6 +198,10 @@ public sealed class ValueEdit
     public List<ParameterRow>? GuardhouseRoomSources { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool DeleteUnplacedRoom { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LibraryCodeRenameProfile? LibraryCodeRename { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExpectedLibraryTypeName { get; set; }
     public bool KacCleanup { get; set; }
     // 대상 모델에 없는 공유 매개변수를 프로젝트 정보에 새로 연결한 뒤 값을 넣는다. 룰셋이 명시한 경우만 생성된다.
     public SharedParameterAddition? AddParameter { get; set; }

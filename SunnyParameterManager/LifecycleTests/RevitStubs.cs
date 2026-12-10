@@ -99,7 +99,11 @@ namespace Autodesk.Revit.DB
   public bool Set(ElementId v) => Set(v.Value.ToString());
  }
  public class Element { public ElementId Id { get; set; } = new(10); public string UniqueId { get; set; } = "type-1"; public virtual string Name { get; set; } = "기존 이름"; public Category? Category { get; set; } = new(); public ElementId GroupId { get; set; } = ElementId.InvalidElementId; public object? Location { get; set; } = new(); public Parameter Parameter { get; } = new(); public Parameter RoomFinishNumber { get; } = new() { Id = new(3), Value = "RF02209" }; public IList<Parameter> GetParameters(string name) => name == "실번호" ? [RoomFinishNumber] : []; public Parameter? get_Parameter(BuiltInParameter id) => id == BuiltInParameter.ROOM_NUMBER ? Parameter : null; }
- public class Category { public ElementId Id { get; set; } = new(-2000919); }
+ public enum CategoryType { Model }
+ public class Category { public ElementId Id { get; set; } = new(-2000919); public CategoryType CategoryType => CategoryType.Model; public string Name => "모델"; }
+ public class Family : Element { public bool IsInPlace { get; set; } public Category? FamilyCategory => Category; }
+ public class FamilySymbol : ElementType { public Family Family { get; init; } = new(); }
+ public class RevitLinkType : ElementType { }
  public class ElementType : Element { public string FamilyName { get; set; } = "일체형 계단진행"; public bool CanBeRenamed { get; set; } = true; }
  public sealed class Material : Element { }
  public sealed class Document
@@ -158,12 +162,17 @@ namespace Autodesk.Revit.DB
   }
  }
  public sealed class RelinquishedItems : IDisposable { public void Dispose() { } }
- public sealed class FilteredElementCollector(Document doc) : IDisposable
+ public sealed class FilteredElementCollector(Document doc) : IDisposable, IEnumerable<Element>
  {
   private bool _types;
   public FilteredElementCollector WhereElementIsElementType() { _types = true; return this; }
   public FilteredElementCollector WhereElementIsNotElementType() { _types = false; return this; }
+  private Type? _class;
+  public FilteredElementCollector OfClass(Type type) { _class = type; return this; }
   public ICollection<ElementId> ToElementIds() => _types ? [new(20)] : [new(10), new(30)];
+  public IEnumerator<Element> GetEnumerator() => ToElementIds().Select(doc.GetElement).OfType<Element>()
+      .Where(e => _class == null || _class.IsInstanceOfType(e)).GetEnumerator();
+  System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
   public void Dispose() { }
  }
  public sealed class OpenOptions : IDisposable { public DetachFromCentralOption DetachFromCentralOption { get; set; } public void SetOpenWorksetsConfiguration(WorksetConfiguration config) { } public void Dispose() { } }

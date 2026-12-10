@@ -13,6 +13,7 @@ public sealed class QueryPlan
     // 모델 간 정의·값 전송 전용: 선택 항목만 읽고 요소 식별 목록을 쌓지 않는다.
     public bool TransferOnly { get; set; }
     public bool IncludeMaterialAudit { get; set; }
+    public bool IncludeLibraryCodeRename { get; set; }
     public bool IncludeTypeCodeFix { get; set; }
     public bool IncludeProjectBasePointAudit { get; set; }
     public bool IncludeCentralRebuild { get; set; }
@@ -30,7 +31,7 @@ public sealed class QueryPlan
         {
             if (Version != 1 || Scopes?.Count != 0 || Names?.Count != 0 || Keys?.Count != 0 ||
                 TransferOnly || IncludeOuterMaterial || IncludeCleanup || IncludeDefinitions || IncludeMaterialAudit ||
-                IncludeTypeCodeFix || IncludeProjectBasePointAudit || IncludeCentralRebuild || IncludeRoomUse ||
+                IncludeLibraryCodeRename || IncludeTypeCodeFix || IncludeProjectBasePointAudit || IncludeCentralRebuild || IncludeRoomUse ||
                 IncludeTypePropertyReview || TypeReview != null || IncludeOtherElements || RoomIdentityVersion != 0)
                 throw new InvalidOperationException("값 검토는 매개변수 편집 조회와 함께 수행할 수 없습니다.");
             ValueAudit.Validate();
@@ -45,6 +46,10 @@ public sealed class QueryPlan
             IncludeCleanup || IncludeMaterialAudit || IncludeTypeCodeFix || IncludeProjectBasePointAudit || IncludeCentralRebuild || IncludeRoomUse))
             throw new InvalidOperationException("유형속성검토는 룰셋에서 지정한 항목의 읽기 전용 조회를 사용합니다.");
         if (IncludeTypePropertyReview) TypeReview!.Validate();
+        if (IncludeLibraryCodeRename && (!Scopes.Contains("유형") || TransferOnly || IncludeDefinitions ||
+            IncludeCleanup || IncludeMaterialAudit || IncludeTypeCodeFix || IncludeProjectBasePointAudit ||
+            IncludeCentralRebuild || IncludeRoomUse || IncludeTypePropertyReview))
+            throw new InvalidOperationException("패밀리·유형 이름은 KAC 속성 조회와 함께 수행할 수 있습니다.");
         if (IncludeCleanup && (!Scopes.Contains("유형") || !Scopes.Contains("인스턴스")))
             throw new InvalidOperationException("유형 정리는 유형·인스턴스 전체 근거 조회가 필요합니다.");
         if (IncludeTypeCodeFix && (Scopes.Count != 1 || Scopes[0] != "유형"))
@@ -71,7 +76,8 @@ public sealed class QueryPlan
         if (IncludeTypePropertyReview && TypeReview == null) return false;
         Validate();
         if (ValueAudit != null || required.ValueAudit != null) return false; // 값 검토는 항상 현재 모델을 새로 읽는다.
-        return IncludeTypePropertyReview == required.IncludeTypePropertyReview
+        return (!required.IncludeLibraryCodeRename || IncludeLibraryCodeRename)
+            && IncludeTypePropertyReview == required.IncludeTypePropertyReview
             && (!required.IncludeTypePropertyReview || TypeReview!.Covers(required.TypeReview!)) && (!IncludeRoomUse || IncludeOtherElements || required.IncludeRoomUse && !required.IncludeOtherElements) &&
             required.Scopes.All(Scopes.Contains) && required.Names.All(Names.Contains) &&
             required.Keys.All(k => Keys.Contains(k, StringComparer.OrdinalIgnoreCase)) && (!required.IncludeOuterMaterial || IncludeOuterMaterial) && (!required.IncludeCleanup || IncludeCleanup) && (!required.IncludeDefinitions || IncludeDefinitions) && (!required.IncludeMaterialAudit || IncludeMaterialAudit) && (!required.IncludeTypeCodeFix || IncludeTypeCodeFix) && (!required.IncludeProjectBasePointAudit || IncludeProjectBasePointAudit) && (!required.IncludeCentralRebuild || IncludeCentralRebuild) && (!required.IncludeRoomUse || IncludeRoomUse && RoomIdentityVersion >= required.RoomIdentityVersion);
@@ -82,7 +88,13 @@ public sealed class QueryPlan
         var plan = new QueryPlan();
         if (rules.ValueAudit != null) return new QueryPlan { ValueAudit = rules.ValueAudit };
         if (rules.Version == 10) return ProjectParameterTransfer.DefinitionQuery();
-        if (rules.Version == 14)
+        if (rules.Version == 16)
+        {
+            plan.Scopes = ["유형"];
+            plan.Names = [LibraryCodeRenames.QueryName];
+            plan.IncludeLibraryCodeRename = true;
+        }
+        else if (rules.Version == 14)
         {
             plan.Scopes = ["유형", "인스턴스", "프로젝트 정보"];
             var settings = rules.TypePropertyReview!.Settings ?? new TypePropertyReviewSettings();
@@ -188,7 +200,7 @@ public sealed class QueryPlan
     {
         var required = FromRules(rules);
         foreach (var model in models)
-            if (model.Query != null && !model.Query.Covers(required) || required.RoomIdentityVersion > 0 && model.RoomIdentityVersion < required.RoomIdentityVersion || required.IncludeCleanup && model.Query?.IncludeCleanup != true || required.IncludeTypeCodeFix && model.Query?.IncludeTypeCodeFix != true || required.IncludeDefinitions && model.Definitions == null || required.IncludeMaterialAudit && model.MaterialAuditItems == null || required.IncludeTypePropertyReview && (model.Query?.TypeReview == null || model.TypePropertyReview?.FormatVersion != TypePropertyReviewSnapshot.CurrentFormatVersion) || required.IncludeProjectBasePointAudit && model.ProjectBasePointAudit?.FormatVersion != 3 || required.IncludeCentralRebuild && model.CentralRebuild?.FormatVersion != 2)
+            if (model.Query != null && !model.Query.Covers(required) || required.RoomIdentityVersion > 0 && model.RoomIdentityVersion < required.RoomIdentityVersion || required.IncludeCleanup && model.Query?.IncludeCleanup != true || required.IncludeLibraryCodeRename && model.Query?.IncludeLibraryCodeRename != true || required.IncludeTypeCodeFix && model.Query?.IncludeTypeCodeFix != true || required.IncludeDefinitions && model.Definitions == null || required.IncludeMaterialAudit && model.MaterialAuditItems == null || required.IncludeTypePropertyReview && (model.Query?.TypeReview == null || model.TypePropertyReview?.FormatVersion != TypePropertyReviewSnapshot.CurrentFormatVersion) || required.IncludeProjectBasePointAudit && model.ProjectBasePointAudit?.FormatVersion != 3 || required.IncludeCentralRebuild && model.CentralRebuild?.FormatVersion != 2)
                 throw new InvalidOperationException(model.Title + ": 이 룰셋에 필요한 항목을 아직 조회하지 않았습니다. 변경 예정을 적용하거나 정리한 뒤 ‘다시 조회’를 누르세요. 미조회 값은 빈 값이나 ND로 처리하지 않습니다.");
     }
 }

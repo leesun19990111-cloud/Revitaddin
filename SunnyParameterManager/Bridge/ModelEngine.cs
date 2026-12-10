@@ -234,7 +234,7 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
                 else if (req.Edits.Any(e => e.DefinitionFix != null)) writes = DefinitionFixer.Prepare(app, doc, req.Edits);
                 else if (req.Edits.Any(e => e.KacCleanup)) writes = CleanupWriter.Prepare(doc, metadata, req.Edits,
                     req.CleanupRules ?? throw new InvalidOperationException("유형 정리 룰셋이 적용 요청에 없습니다. 룰셋을 다시 불러와 검토하세요.")).Select(w => new WriteAction(w.Set, w.Verify)).ToList();
-                else writes = PrepareAll(app, doc, reader, req.Edits);
+                else writes = PrepareAll(app, doc, metadata, reader, req.Edits);
                 var stairNames = removingLinks || transferring ? [] : StairTypeNames.Capture(doc, req.Edits);
                 var finishRoomNumbers = CaptureFinishRoomNumbers(doc, req.Edits);
                 var roomNumbers = req.Edits.Where(e => e.GuardhouseRoomSources != null && e.Mode == "입력" &&
@@ -357,18 +357,19 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
 
     internal sealed record WriteAction(Action Set, Action Verify);
 
-    private static List<WriteAction> PrepareAll(RevitApplication app, Document doc, ParameterReader reader, IReadOnlyCollection<ValueEdit> edits)
+    private static List<WriteAction> PrepareAll(RevitApplication app, Document doc, ModelSnapshot model, ParameterReader reader, IReadOnlyCollection<ValueEdit> edits)
     {
         var deleteOwners = edits.Where(e => e.DeleteUnplacedRoom).Select(e => e.Original.OwnerId).ToHashSet();
         if (edits.Count(e => deleteOwners.Contains(e.Original.OwnerId)) != deleteOwners.Count)
             throw new InvalidOperationException("삭제 예정인 룸의 중복 변경을 제외하고 다시 적용하세요.");
-        var writes = new List<WriteAction>(); var issues = new List<string>(); int count = 0;
-        foreach (var edit in edits)
+        var names = new LibraryNameWriter(doc, model, edits);
+        var writes = names.Prepare().Select(w => new WriteAction(w.Set, w.Verify)).ToList(); var issues = new List<string>(); int count = 0;
+        foreach (var edit in edits.Where(e => !LibraryCodeRenames.IsNameKey(e.Original.ParameterKey)))
         {
             try
             {
                 writes.Add(edit.DeleteUnplacedRoom ? PrepareUnplacedRoomDelete(doc, edit) :
-                    edit.AddParameter != null ? SharedParameterAdder.Prepare(app, doc, reader, edit) : Prepare(doc, reader, edit));
+                    edit.AddParameter != null ? SharedParameterAdder.Prepare(app, doc, reader, edit) : Prepare(doc, reader, edit, names));
             }
             catch (InvalidOperationException ex)
             {
@@ -449,7 +450,7 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
             "\n해당 사용자에게 중앙 동기화 및 차용 요소·작업세트 반환을 요청한 뒤 다시 조회하세요. 파일을 단순히 닫는 것만으로는 반환되지 않을 수 있습니다. " +
             "소유권 표시는 로컬 캐시 기준이므로 반환 후 새 조회로 재확인하며, 같은 계정의 다른 작업 중 로컬도 확인하세요.";
     }
-    private static WriteAction Prepare(Document doc, ParameterReader reader, ValueEdit edit)
+    private static WriteAction Prepare(Document doc, ParameterReader reader, ValueEdit edit, LibraryNameWriter names)
     {
         var expected = edit.Original;
         if (edit.AddParameter != null) throw new InvalidOperationException("매개변수 추가 항목은 별도 검증 경로에서만 처리합니다.");
@@ -457,6 +458,7 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
         var p = ParameterReader.Resolve(owner, expected.ParameterKey) ?? throw new InvalidOperationException("매개변수가 없거나 중복됩니다: " + expected.Name);
         var actual = reader.Read(owner, p);
         EditPlanner.CheckFresh(expected, actual);
+        var expectedNames = names.ExpectedNames(expected, edit.ExpectedLibraryTypeName);
         if (edit.RoomUseSource != null) CheckRoomUseSource(owner, reader, edit.RoomUseSource);
         CheckRoomFinishSources(owner, reader, edit.RoomFinishSources);
         if (edit.GuardhouseRoomSources != null)
@@ -526,7 +528,8 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
             EditPlanner.CheckGroupFresh(expected, verified);
             if (expected.TypeOwnerId != verified.TypeOwnerId || (edit.GuardhouseRoomSources != null && expected.TypeOwnerId.Length == 0
                 ? expected.Scope != verified.Scope || expected.CategoryKey != verified.CategoryKey
-                : expected.TypeKey != verified.TypeKey))
+                : expected.Scope != verified.Scope || expected.CategoryKey != verified.CategoryKey ||
+                    expectedNames.Family != verified.Family || expectedNames.Type != verified.TypeName))
                 throw new InvalidOperationException($"Revit 확정 후 요소의 유형 정보가 달라 이번 묶음을 취소합니다.\n요소 ID: {expected.ElementId} / 항목: {expected.Name}\n적용 전: {expected.Family} / {expected.TypeName} / 유형 식별자 {expected.TypeOwnerId}\n적용 후: {verified.Family} / {verified.TypeName} / 유형 식별자 {verified.TypeOwnerId}\n같은 작업을 반복하지 말고 원본 요소 확인 후 다시 조회하세요.");
             if (expected.OwnerId != verified.OwnerId || expected.ParameterKey != verified.ParameterKey || expected.DataType != verified.DataType || expected.Storage != verified.Storage)
                 throw new InvalidOperationException("확정 후 대상 매개변수의 식별 정보가 달라 이번 묶음을 취소합니다: " + expected.Name + " / 요소 ID: " + expected.ElementId);
