@@ -6,7 +6,8 @@ namespace Autodesk.Revit.DB
  public enum ViewType { Undefined, FloorPlan, CeilingPlan, Elevation, Section, Detail, DraftingView, Legend, Schedule, ThreeD, DrawingSheet, Internal, ProjectBrowser, SystemBrowser }
  public enum StorageType { String, Integer, Double, ElementId }
  public enum BuiltInParameter { ELEM_PARTITION_PARAM = -1002053, IFC_EXPORT_ELEMENT_TYPE_AS = -1019015, IFC_EXPORT_ELEMENT_AS = -1019014, ROOM_NAME = -1006900, ROOM_NUMBER = -1006901, ROOM_LEVEL_ID = -1006916, ROOM_OCCUPANCY = -1006907, SYMBOL_NAME_PARAM = -1002001, ALL_MODEL_TYPE_NAME = -1002002, BASEPOINT_NORTHSOUTH_PARAM = -1150191, BASEPOINT_EASTWEST_PARAM = -1150192, BASEPOINT_ELEVATION_PARAM = -1150193, BASEPOINT_ANGLETON_PARAM = -1150194 }
- public enum BuiltInCategory { OST_Rooms = -2000160, OST_LegendComponents = -2000575, OST_PreviewLegendComponents = -2000576 }
+ public enum BuiltInCategory { OST_Rooms = -2000160, OST_LegendComponents = -2000575, OST_PreviewLegendComponents = -2000576,
+  OST_ImportObjectStyles, OST_PointClouds, OST_StairsRailingBaluster, OST_DetailComponents }
  public enum WorksetKind { UserWorkset }
  public enum CheckoutStatus { NotOwned, OwnedByOtherUser }
  public static class WorksharingUtils { public static CheckoutStatus GetCheckoutStatus(Document doc, ElementId id) => doc.OtherOwner ? CheckoutStatus.OwnedByOtherUser : CheckoutStatus.NotOwned; }
@@ -98,6 +99,10 @@ namespace Autodesk.Revit.DB
  }
  public sealed class RevitLinkType : ElementType { }
  public sealed class RevitLinkInstance : Element { }
+ public sealed class CADLinkType : ElementType { }
+ public sealed class ImportInstance : Element { }
+ public sealed class PointCloudType : ElementType { }
+ public sealed class PointCloudInstance : Element { }
  public sealed class Material : Element { public ElementId AppearanceAssetId { get; set; } = ElementId.InvalidElementId; }
  public sealed class AppearanceAssetElement : Element { }
  public class SpatialElement : Element { }

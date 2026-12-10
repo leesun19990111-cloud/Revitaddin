@@ -64,6 +64,13 @@ internal static class TypePropertyReviewTests
         check(rows[2].NameIssue.Length != 0 && rows[2].Cells[1].Value == "01_건축" &&
             rows[2].Cells.All(cell => cell.Issue.Length == 0), "기본 유형명은 이름만 강조하고 실제 작업세트 표시");
         QueryPlan.RequireCoverage([model], rules);
+        var scoped = RulePlanner.Parse(definition.Replace("\"Classification\"", "\"Settings\":{\"ExcludedKinds\":[\"Imports\",\"Balusters\",\"PointClouds\",\"DetailItems\"]},\"Classification\""));
+        var scopedQuery = QueryPlan.FromRules(scoped);
+        check(scopedQuery.TypeReview?.ExcludedKinds.Count == 4 && scopedQuery.Names.SequenceEqual(query.Names),
+            "유형속성검토 제외 설정이 기존 10개 속성은 유지하고 조회에 전달됨");
+        reject(() => QueryPlan.RequireCoverage([model], scoped), "제외 조건이 바뀐 유형 검토는 다시 조회");
+        reject(() => RulePlanner.Parse(definition.Replace("\"Classification\"", "\"Settings\":{\"ExcludedKinds\":[\"Unknown\"]},\"Classification\"")),
+            "지원하지 않는 유형 검토 제외 조건은 룰셋을 읽을 때 안내");
         (string Name, bool Valid)[] formats = [("KAC-A-WA1100_벽체", true), ("KAC-S-CL1210-기둥", true),
             ("KAC-A-WA1100", true), ("KAC-A-WA110 벽", false), ("KAC-S-CL12101", false), ("KAC-A-WA1100A", false),
             ("kac-a-wa1100", false), ("KAC-M-WA1100", false)];

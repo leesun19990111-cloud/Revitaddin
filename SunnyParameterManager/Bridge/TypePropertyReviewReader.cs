@@ -16,13 +16,26 @@ internal static class TypePropertyReviewReader
         foreach (var field in query.ProjectParameters) result.ProjectValues.Add(field, ReadNamed(projectInfo, field));
         var fields = query.ElementParameters.Select(name => (Name: name, Key: TypePropertyReviewQuery.NamedElementKey(name), Ifc: false)).ToList();
         if (query.ReadIfc) fields.Add((TypePropertyReviewQuery.IfcField, TypePropertyReviewQuery.IfcField, true));
+        var excludeImports = query.ExcludedKinds.Contains(TypePropertyReviewQuery.Imports);
+        var excludePointClouds = query.ExcludedKinds.Contains(TypePropertyReviewQuery.PointClouds);
+        var excludedCategories = new HashSet<long>();
+        if (excludeImports) excludedCategories.Add((long)BuiltInCategory.OST_ImportObjectStyles);
+        if (excludePointClouds) excludedCategories.Add((long)BuiltInCategory.OST_PointClouds);
+        if (query.ExcludedKinds.Contains(TypePropertyReviewQuery.Balusters)) excludedCategories.Add((long)BuiltInCategory.OST_StairsRailingBaluster);
+        if (query.ExcludedKinds.Contains(TypePropertyReviewQuery.DetailItems)) excludedCategories.Add((long)BuiltInCategory.OST_DetailComponents);
         var entries = new Dictionary<ElementId, (ElementType Element, TypePropertyEntry Entry, bool ReadAttributes)>();
         foreach (var type in new FilteredElementCollector(doc).WhereElementIsElementType().OfType<ElementType>())
         {
-            if (type is RevitLinkType || type.Category?.CategoryType != CategoryType.Model) continue;
+            var category = type.Category;
+            if (type is RevitLinkType || category?.CategoryType != CategoryType.Model ||
+                excludedCategories.Contains(category.Id.Value)) continue;
+            var family = type.FamilyName ?? "";
+            // 가져온 파일명이 카테고리로 표시되는 경우도 있으므로 API 타입과 시스템 패밀리명을 함께 확인한다.
+            if (excludeImports && (type is CADLinkType || family is "가져오기 기호" or "Import Symbol" or "Import Symbols") ||
+                excludePointClouds && type is PointCloudType) continue;
             var entry = new TypePropertyEntry
             {
-                Name = type.Name, Family = type.FamilyName ?? "", Category = type.Category.Name,
+                Name = type.Name, Family = family, Category = category.Name,
                 ElementId = type.Id.Value.ToString(CultureInfo.InvariantCulture)
             };
             entries.Add(type.Id, (type, entry, query.IncludesAttributes(entry.Name)));
@@ -31,7 +44,14 @@ internal static class TypePropertyReviewReader
         var worksetTable = query.ReadWorkset && doc.IsWorkshared ? doc.GetWorksetTable() : null;
         foreach (var element in new FilteredElementCollector(doc).WhereElementIsNotElementType())
         {
-            if (!entries.TryGetValue(element.GetTypeId(), out var saved)) continue;
+            var typeId = element.GetTypeId();
+            if (!entries.TryGetValue(typeId, out var saved)) continue;
+            if (excludeImports && element is ImportInstance || excludePointClouds && element is PointCloudInstance)
+            {
+                entries.Remove(typeId);
+                continue;
+            }
+            if (excludedCategories.Count > 0 && element.Category is { } category && excludedCategories.Contains(category.Id.Value)) continue;
             var entry = saved.Entry;
             entry.InstanceCount++;
             if (query.ReadWorkset)

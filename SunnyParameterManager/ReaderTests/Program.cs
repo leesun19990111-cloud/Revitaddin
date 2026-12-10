@@ -247,5 +247,26 @@ var expandedReview = TypePropertyReviewReader.Read(typeReviewDoc, new TypeProper
 Check(expandedReview.Types.Any(t => t.Name == "미배치" && t.InstanceCount == 0) &&
     expandedReview.Types.Single(t => t.Name == "기본 벽").TypeValues.ContainsKey("IsExternal") &&
     !expandedReview.Types.Any(t => t.InstanceValues.ContainsKey("작업세트")), "설정으로 유형 접두어 전체·미배치·조회 필드 변경");
+var exclusionDoc = new Document();
+void AddReviewType(ElementType reviewType, Element placement)
+{
+    placement.TypeId = reviewType.Id;
+    exclusionDoc.Elements.AddRange([reviewType, placement]);
+}
+AddReviewType(new CADLinkType { Name = "site.dwg" }, new Element());
+AddReviewType(new ElementType { Name = "markup.dwf", FamilyName = "가져오기 기호", Category = new() { Name = "markup.dwf" } }, new Element());
+AddReviewType(new ElementType { Name = "imported.dxf" }, new ImportInstance());
+AddReviewType(new PointCloudType { Name = "scan.rcp" }, new Element());
+AddReviewType(new ElementType { Name = "scan.rcs" }, new PointCloudInstance());
+foreach (var category in new[] { BuiltInCategory.OST_StairsRailingBaluster, BuiltInCategory.OST_DetailComponents })
+    AddReviewType(new ElementType { Name = category.ToString(), Category = new() { Id = new((long)category) } }, new Element());
+AddReviewType(new ElementType { Name = "난간" }, new Element());
+AddReviewType(new ElementType { Name = "일반 모델" }, new Element());
+var exclusionQuery = new TypePropertyReviewQuery();
+Check(TypePropertyReviewReader.Read(exclusionDoc, exclusionQuery).Types.Count == 9, "제외 옵션이 없는 기존 유형 검토 범위 유지");
+exclusionQuery.ExcludedKinds = [TypePropertyReviewQuery.Imports, TypePropertyReviewQuery.Balusters,
+    TypePropertyReviewQuery.PointClouds, TypePropertyReviewQuery.DetailItems];
+Check(TypePropertyReviewReader.Read(exclusionDoc, exclusionQuery).Types.Select(item => item.Name).SequenceEqual(new[] { "난간", "일반 모델" }),
+    "가져오기 유형·난간동자·점 구름·상세 항목 제외, 일반 난간과 모델 유형 유지");
 ValueAuditPlacementTests.Run(Check);
 Console.WriteLine($"TOTAL {count} PASS · 실제 ParameterReader/CleanupWriter/ValueAuditPlacements의 API 대역 검사; RVT 저장 검증 아님");

@@ -9,6 +9,7 @@ public sealed class TypePropertyReviewSettings
     public const string DefaultTypeNameMessage = "KAC-A- 또는 KAC-S- 다음에 영문 대문자 2자와 숫자 4자가 필요합니다.";
 
     public List<string> TypePrefixes { get; set; } = ["KAC-A-", "KAC-S-"];
+    public List<string> ExcludedKinds { get; set; } = [];
     public bool IncludeUnplaced { get; set; }
     public string TypeNamePattern { get; set; } = DefaultTypeNamePattern;
     public string TypeNameMessage { get; set; } = DefaultTypeNameMessage;
@@ -34,6 +35,7 @@ public sealed class TypePropertyReviewSettings
 
     internal void Validate(TypePropertyReviewProfile profile)
     {
+        TypePropertyReviewQuery.ValidateExcludedKinds(ExcludedKinds);
         if (!ValidNames(TypePrefixes, 100) || Columns?.Count is not (>= 1 and <= 50) ||
             TypeNamePattern == null || TypeNameMessage == null || TypeNameMessage.Length > 250 ||
             string.IsNullOrWhiteSpace(SummarySheetName) || SummarySheetName.Length > 31 ||
@@ -128,7 +130,12 @@ public sealed class TypePropertyReviewQuery
 {
     public const string WorksetField = "작업세트";
     public const string IfcField = "다음으로 IFC로 내보내기";
+    public const string Imports = "Imports";
+    public const string Balusters = "Balusters";
+    public const string PointClouds = "PointClouds";
+    public const string DetailItems = "DetailItems";
     public List<string> TypePrefixes { get; set; } = [];
+    public List<string> ExcludedKinds { get; set; } = [];
     // 같은 이름의 일반 매개변수와 기본 IFC·작업세트를 같은 셀 값으로 합치지 않는다.
     public static string NamedElementKey(string name) =>
         name is WorksetField or IfcField || name.StartsWith('@') ? "@" + name : name;
@@ -142,6 +149,7 @@ public sealed class TypePropertyReviewQuery
     internal static TypePropertyReviewQuery FromSettings(TypePropertyReviewSettings settings) => new()
     {
         TypePrefixes = settings.TypePrefixes.ToList(),
+        ExcludedKinds = settings.ExcludedKinds.ToList(),
         IncludeUnplaced = settings.IncludeUnplaced,
         ElementParameters = ParameterNames(settings, project: false),
         ProjectParameters = ParameterNames(settings, project: true),
@@ -155,10 +163,18 @@ public sealed class TypePropertyReviewQuery
 
     internal void Validate()
     {
+        ValidateExcludedKinds(ExcludedKinds);
         if (!TypePropertyReviewSettings.ValidNames(TypePrefixes, 100) ||
             !TypePropertyReviewSettings.ValidNames(ElementParameters, 50) ||
             !TypePropertyReviewSettings.ValidNames(ProjectParameters, 50))
             throw new InvalidOperationException("유형속성검토에 필요한 조회 항목이나 범위가 올바르지 않습니다.");
+    }
+
+    internal static void ValidateExcludedKinds(List<string>? kinds)
+    {
+        if (!TypePropertyReviewSettings.ValidNames(kinds, 4) ||
+            kinds!.Any(kind => kind is not (Imports or Balusters or PointClouds or DetailItems)))
+            throw new InvalidOperationException("유형속성검토 제외 대상은 Imports, Balusters, PointClouds, DetailItems 중에서 지정하세요.");
     }
 
     public bool IncludesAttributes(string name) => TypePrefixes.Count == 0 ||
@@ -166,6 +182,7 @@ public sealed class TypePropertyReviewQuery
 
     internal bool Covers(TypePropertyReviewQuery required) =>
         (!required.IncludeUnplaced || IncludeUnplaced) && (!required.ReadIfc || ReadIfc) && (!required.ReadWorkset || ReadWorkset) &&
+        ExcludedKinds.Count == required.ExcludedKinds.Count && ExcludedKinds.All(required.ExcludedKinds.Contains) &&
         required.ElementParameters.All(ElementParameters.Contains) && required.ProjectParameters.All(ProjectParameters.Contains) &&
         (TypePrefixes.Count == 0 || required.TypePrefixes.Count > 0 && required.TypePrefixes.All(IncludesAttributes));
 }
