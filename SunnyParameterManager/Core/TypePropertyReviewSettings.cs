@@ -10,6 +10,7 @@ public sealed class TypePropertyReviewSettings
 
     public List<string> TypePrefixes { get; set; } = ["KAC-A-", "KAC-S-"];
     public List<string> ExcludedKinds { get; set; } = [];
+    public List<string> ExcludedCategories { get; set; } = [];
     public bool SplitValueRows { get; set; }
     public bool IncludeUnplaced { get; set; }
     public string TypeNamePattern { get; set; } = DefaultTypeNamePattern;
@@ -36,7 +37,7 @@ public sealed class TypePropertyReviewSettings
 
     internal void Validate(TypePropertyReviewProfile profile)
     {
-        TypePropertyReviewQuery.ValidateExcludedKinds(ExcludedKinds);
+        TypePropertyReviewQuery.ValidateExclusions(ExcludedKinds, ExcludedCategories);
         if (!ValidNames(TypePrefixes, 100) || Columns?.Count is not (>= 1 and <= 50) ||
             TypeNamePattern == null || TypeNameMessage == null || TypeNameMessage.Length > 250 ||
             string.IsNullOrWhiteSpace(SummarySheetName) || SummarySheetName.Length > 31 ||
@@ -140,6 +141,7 @@ public sealed class TypePropertyReviewQuery
     public const string DetailItems = "DetailItems";
     public List<string> TypePrefixes { get; set; } = [];
     public List<string> ExcludedKinds { get; set; } = [];
+    public List<string> ExcludedCategories { get; set; } = [];
     public bool SplitValueRows { get; set; }
     // 같은 이름의 일반 매개변수와 기본 IFC·작업세트를 같은 셀 값으로 합치지 않는다.
     public static string NamedElementKey(string name) =>
@@ -155,6 +157,7 @@ public sealed class TypePropertyReviewQuery
     {
         TypePrefixes = settings.TypePrefixes.ToList(),
         ExcludedKinds = settings.ExcludedKinds.ToList(),
+        ExcludedCategories = settings.ExcludedCategories.ToList(),
         SplitValueRows = settings.SplitValueRows,
         IncludeUnplaced = settings.IncludeUnplaced,
         ElementParameters = ParameterNames(settings, project: false),
@@ -169,18 +172,21 @@ public sealed class TypePropertyReviewQuery
 
     internal void Validate()
     {
-        ValidateExcludedKinds(ExcludedKinds);
+        ValidateExclusions(ExcludedKinds, ExcludedCategories);
         if (!TypePropertyReviewSettings.ValidNames(TypePrefixes, 100) ||
             !TypePropertyReviewSettings.ValidNames(ElementParameters, 50) ||
             !TypePropertyReviewSettings.ValidNames(ProjectParameters, 50))
             throw new InvalidOperationException("유형속성검토에 필요한 조회 항목이나 범위가 올바르지 않습니다.");
     }
 
-    internal static void ValidateExcludedKinds(List<string>? kinds)
+    internal static void ValidateExclusions(List<string>? kinds, List<string>? categories)
     {
         if (!TypePropertyReviewSettings.ValidNames(kinds, 4) ||
             kinds!.Any(kind => kind is not (Imports or Balusters or PointClouds or DetailItems)))
             throw new InvalidOperationException("유형속성검토 제외 대상은 Imports, Balusters, PointClouds, DetailItems 중에서 지정하세요.");
+        if (!TypePropertyReviewSettings.ValidNames(categories, 500) ||
+            categories!.Any(name => !Regex.IsMatch(name, @"\AOST_[A-Za-z0-9_]+\z", RegexOptions.CultureInvariant)))
+            throw new InvalidOperationException("유형속성검토 제외 카테고리는 중복 없이 Revit의 OST_ 카테고리 식별자로 지정하세요.");
     }
 
     public bool IncludesAttributes(string name) => TypePrefixes.Count == 0 ||
@@ -190,6 +196,7 @@ public sealed class TypePropertyReviewQuery
         (!required.IncludeUnplaced || IncludeUnplaced) && (!required.ReadIfc || ReadIfc) && (!required.ReadWorkset || ReadWorkset) &&
         SplitValueRows == required.SplitValueRows &&
         ExcludedKinds.Count == required.ExcludedKinds.Count && ExcludedKinds.All(required.ExcludedKinds.Contains) &&
+        ExcludedCategories.Count == required.ExcludedCategories.Count && ExcludedCategories.All(required.ExcludedCategories.Contains) &&
         required.ElementParameters.All(ElementParameters.Contains) && required.ProjectParameters.All(ProjectParameters.Contains) &&
         (TypePrefixes.Count == 0 || required.TypePrefixes.Count > 0 && required.TypePrefixes.All(IncludesAttributes));
 }

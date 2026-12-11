@@ -72,6 +72,13 @@ internal static class TypePropertyReviewTests
         reject(() => QueryPlan.RequireCoverage([model], scoped), "제외 조건이 바뀐 유형 검토는 다시 조회");
         reject(() => RulePlanner.Parse(definition.Replace("\"Classification\"", "\"Settings\":{\"ExcludedKinds\":[\"Unknown\"]},\"Classification\"")),
             "지원하지 않는 유형 검토 제외 조건은 룰셋을 읽을 때 안내");
+        var excludedCategories = RulePlanner.Parse(definition.Replace("\"Classification\"",
+            "\"Settings\":{\"ExcludedCategories\":[\"OST_StairsRuns\",\"OST_MechanicalEquipment\"]},\"Classification\""));
+        check(QueryPlan.FromRules(excludedCategories).TypeReview?.ExcludedCategories.Count == 2,
+            "Revit 카테고리 식별자 제외 목록을 조회로 전달");
+        reject(() => QueryPlan.RequireCoverage([model], excludedCategories), "카테고리 제외 범위가 바뀌면 다시 조회");
+        reject(() => RulePlanner.Parse(definition.Replace("\"Classification\"", "\"Settings\":{\"ExcludedCategories\":[\"계단진행\"]},\"Classification\"")),
+            "유형속성검토 제외 목록은 Revit 카테고리 식별자로 지정");
         (string Name, bool Valid)[] formats = [("KAC-A-WA1100_벽체", true), ("KAC-S-CL1210-기둥", true),
             ("KAC-A-WA1100", true), ("KAC-A-WA110 벽", false), ("KAC-S-CL12101", false), ("KAC-A-WA1100A", false),
             ("kac-a-wa1100", false), ("KAC-M-WA1100", false)];

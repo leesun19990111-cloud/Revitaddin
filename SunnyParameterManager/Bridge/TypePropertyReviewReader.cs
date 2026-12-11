@@ -23,6 +23,12 @@ internal static class TypePropertyReviewReader
         if (excludePointClouds) excludedCategories.Add((long)BuiltInCategory.OST_PointClouds);
         if (query.ExcludedKinds.Contains(TypePropertyReviewQuery.Balusters)) excludedCategories.Add((long)BuiltInCategory.OST_StairsRailingBaluster);
         if (query.ExcludedKinds.Contains(TypePropertyReviewQuery.DetailItems)) excludedCategories.Add((long)BuiltInCategory.OST_DetailComponents);
+        foreach (var name in query.ExcludedCategories)
+        {
+            if (!Enum.TryParse<BuiltInCategory>(name, out var category) || !Enum.IsDefined(category))
+                throw new InvalidOperationException("이 Revit에서 유형속성검토 제외 카테고리를 찾을 수 없습니다 · " + name);
+            excludedCategories.Add((long)category);
+        }
         var entries = new Dictionary<ElementId, (ElementType Element, TypePropertyEntry Entry, bool ReadAttributes)>();
         foreach (var type in new FilteredElementCollector(doc).WhereElementIsElementType().OfType<ElementType>())
         {

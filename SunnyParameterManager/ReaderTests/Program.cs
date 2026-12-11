@@ -268,6 +268,21 @@ exclusionQuery.ExcludedKinds = [TypePropertyReviewQuery.Imports, TypePropertyRev
     TypePropertyReviewQuery.PointClouds, TypePropertyReviewQuery.DetailItems];
 Check(TypePropertyReviewReader.Read(exclusionDoc, exclusionQuery).Types.Select(item => item.Name).SequenceEqual(new[] { "난간", "일반 모델" }),
     "가져오기 유형·난간동자·점 구름·상세 항목 제외, 일반 난간과 모델 유형 유지");
+var reviewExclusions = new[]
+{
+    BuiltInCategory.OST_StairsRuns, BuiltInCategory.OST_StairsLandings, BuiltInCategory.OST_StairsSupports,
+    BuiltInCategory.OST_RailingTopRail, BuiltInCategory.OST_StructuralTruss, BuiltInCategory.OST_MechanicalEquipment,
+    BuiltInCategory.OST_RasterImages, BuiltInCategory.OST_SpecialityEquipment
+};
+foreach (var category in reviewExclusions)
+    AddReviewType(new ElementType { Name = category.ToString(), Category = new() { Name = "번역된 표시명", Id = new((long)category) } }, new Element());
+AddReviewType(new ElementType { Name = "계단 본체", Category = new() { Id = new((long)BuiltInCategory.OST_Stairs) } }, new Element());
+AddReviewType(new ElementType { Name = "구조 골조", Category = new() { Id = new((long)BuiltInCategory.OST_StructuralFraming) } }, new Element());
+Check(TypePropertyReviewReader.Read(exclusionDoc, exclusionQuery).Types.Count == 12, "추가 제외를 지정하기 전에는 기본 조회 범위 사용");
+exclusionQuery.ExcludedCategories = reviewExclusions.Select(category => category.ToString()).ToList();
+exclusionQuery.SplitValueRows = true;
+Check(TypePropertyReviewReader.Read(exclusionDoc, exclusionQuery).Types.Select(item => item.Name)
+    .SequenceEqual(new[] { "난간", "일반 모델", "계단 본체", "구조 골조" }), "8개 카테고리를 ID로 제외하되 일반 난간·계단 본체·구조 골조 유지");
 typeReviewInstance.Parameters.Add(new() { Definition = new() { Name = "층" }, Value = "지상1층" });
 foreach (var (external, floor) in new[] { ("0", "지상1층"), ("1", "지상2층") })
 {
