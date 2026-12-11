@@ -238,6 +238,32 @@ internal static class TypePropertyReviewTests
                 detail["H4"].Value == "지상3층" && detail["I4"].Value.Contains("유형 매개변수 별도 값") &&
                 (string?)detail["H4"].Attribute("s") == "5" && splitReport.IssueCount == 1,
                 "엑셀에 실제 속성 조합별 배치 수와 별도의 유형값을 표시하고 강조 셀 집계");
+
+            const string worksetDefinition = """
+                {"Version":14,"Name":"작업세트 예외","TypePropertyReview":{"Settings":{"SplitValueRows":true,"Columns":[
+                {"Name":"작업세트","Scope":"인스턴스","Source":"Workset","Check":"ContainsByTypePrefix",
+                "ValuesByTypePrefix":{"KAC-A-":"건축","KAC-S-":"구조"},"AlwaysAllowedValues":["00_외장"]}]}}}
+                """;
+            var worksetRule = RulePlanner.Parse(worksetDefinition);
+            reject(() => RulePlanner.Parse(worksetDefinition.Replace("[\"00_외장\"]", "[\"00_외장\",\"00_외장\"]")),
+                "같은 작업세트 예외를 중복 등록하면 안내");
+            var worksetExamples = new ModelSnapshot
+            {
+                Title = "작업세트 검토", Path = "PUS-SA.rvt", Query = QueryPlan.FromRules(worksetRule),
+                TypePropertyReview = new() { FormatVersion = TypePropertyReviewSnapshot.CurrentFormatVersion }
+            };
+            foreach (var (type, correct, wrong) in new[] { ("KAC-A-WA1110", "01_건축", "02_구조"), ("KAC-S-CL1210", "02_구조", "01_건축") })
+                worksetExamples.TypePropertyReview.Types.Add(new()
+                {
+                    Name = type, InstanceCount = 5, InstanceGroups = new[] { "00_외장", correct, wrong, "00_외장_임시", "" }
+                        .Select(value => new TypePropertyInstanceGroup { Count = 1, Values = new() { ["작업세트"] = new(value) } }).ToList()
+                });
+            var worksetRows = new TypePropertyReview(worksetRule.TypePropertyReview!).Inspect(worksetExamples).ToArray();
+            check(worksetRows.Where(row => row.Cells[0].Value == "00_외장").Count(row => row.Cells[0].Issue == "") == 2 &&
+                worksetRows.Count(row => row.Cells[0].Issue.Length > 0) == 6 &&
+                worksetRows.Where(row => row.Cells[0].Value == "00_외장_임시").All(row => row.Cells[0].Issue.Length > 0) &&
+                TypePropertyReviewWorkbook.Save(rulePath, [worksetExamples], worksetRule.TypePropertyReview!).IssueCount == 6,
+                "00_외장은 건축·구조 모두 정확히 일치할 때만 통과하고 요약 집계에서도 제외");
         }
         finally
         {

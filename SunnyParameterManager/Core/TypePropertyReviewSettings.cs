@@ -75,6 +75,8 @@ public sealed class TypePropertyReviewSettings
                 _ => false
             };
             if (!valid) throw new InvalidOperationException(column.Name + " · 점검 방식 또는 비교 값을 확인하세요.");
+            if (column.AlwaysAllowedValues != null && !ValidNames(column.AlwaysAllowedValues, 500))
+                throw new InvalidOperationException(column.Name + " · 항상 허용할 값은 중복 없는 문자열 목록으로 지정하세요.");
             if (column.Check == "Pattern") CreatePattern(column.Pattern, column.IgnoreCase, column.Name);
         }
     }
@@ -110,6 +112,7 @@ public sealed class TypePropertyReviewColumn
     public string Check { get; set; } = "Display";
     public string? Value { get; set; }
     public List<string>? AllowedValues { get; set; }
+    public List<string>? AlwaysAllowedValues { get; set; }
     public string? Pattern { get; set; }
     public bool IgnoreCase { get; set; }
     public Dictionary<string, string>? ValuesByTypePrefix { get; set; }

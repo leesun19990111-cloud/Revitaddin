@@ -160,6 +160,8 @@ public sealed partial class TypePropertyReview
                 string Verify(string? value)
                 {
                     var comparison = column.IgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                    if (column.AlwaysAllowedValues?.Any(allowed => string.Equals(allowed, value, comparison)) == true)
+                        return "";
                     var result = column.Check switch
                     {
                         "Required" => Blank(value) ? "값 누락" : "",

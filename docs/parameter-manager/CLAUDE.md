@@ -1,5 +1,9 @@
 # 독립 매개변수 관리자
 
+## 0.9.22 — 유형속성검토 열별 허용 예외
+
+- Version14의 `TypePropertyReview.Settings.Columns`에 `AlwaysAllowedValues`를 지정하면 해당 값은 열의 일반 검사를 통과한 것으로 처리한다. 부분 문자열은 사용하지 않으며 열의 `IgnoreCase` 설정은 유지한다. 작업세트 값은 엑셀에 표시하고 강조 셀 집계에서는 제외한다.
+
 ## 0.9.21 — 파일명 건축물번호
 
 - Version2의 `Kac.BuildingNumberFromFileName`을 켜면 PUS·CJU·MWX 파일명에서 공항코드 바로 다음의 영문·숫자 다섯 자리와 한 자리 조합을 읽는다. 중앙 경로가 있으면 해당 파일명이 기준이다. 이 옵션과 원본 건물표 및 누락 대체값은 함께 설정할 수 없다.
