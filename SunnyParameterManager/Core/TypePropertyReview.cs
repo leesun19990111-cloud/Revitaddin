@@ -77,12 +77,9 @@ public sealed partial class TypePropertyReview
 
     public static void Validate(RuleSet file)
     {
-        var p = file.TypePropertyReview;
-        if (file.Version != 14 || p == null || string.IsNullOrWhiteSpace(file.Name) || file.SampleOnly ||
-            file.Rules?.Count != 0 || file.Kac != null || file.Space != null || file.Spec != null || file.RoomUse != null ||
-            file.Cleanup || file.MaterialAudit || file.TypeCodeFix || file.ProjectBasePointAudit || file.RebuildCentral ||
-            file.ProjectParameterTransfer || file.RoomReview || file.GuardhouseRooms || file.PreserveWorksets?.Count != 0 ||
-            p.Classification?.Count is not (>= 0 and <= 10000) || p.Ifc?.Count is not (>= 0 and <= 200) ||
+        RulePlanner.ValidateLayout(file, RuleKind.TypePropertyReview);
+        var p = file.TypePropertyReview!;
+        if (p.Classification?.Count is not (>= 0 and <= 10000) || p.Ifc?.Count is not (>= 0 and <= 200) ||
             p.Buildings?.Count is not (>= 0 and <= 5000) || p.Sources?.Count is not (>= 0 and <= 10) ||
             p.MissingClassificationValue is not ("" or "ND") ||
             !p.UseParentClassification && p.MissingClassificationValue != "" ||

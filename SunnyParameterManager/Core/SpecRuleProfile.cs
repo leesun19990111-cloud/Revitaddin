@@ -72,9 +72,9 @@ public static class SpecRulePlanner
 
     public static void Validate(RuleSet file)
     {
-        var p = file.Spec;
-        if (file.Version != 5 || string.IsNullOrWhiteSpace(file.Name) || file.Kac != null || file.Space != null || file.Cleanup || file.Rules == null || file.Rules.Count != 0 ||
-            p == null || string.IsNullOrWhiteSpace(p.Source) || !Regex.IsMatch(p.SourceSha256 ?? "", @"\A[0-9a-fA-F]{64}\z") || p.Parameters == null || p.RemovalTargets == null || p.Parameters.Count > 2000)
+        RulePlanner.ValidateLayout(file, RuleKind.PropertyDefinitions);
+        var p = file.Spec!;
+        if (string.IsNullOrWhiteSpace(p.Source) || !Regex.IsMatch(p.SourceSha256 ?? "", @"\A[0-9a-fA-F]{64}\z") || p.Parameters == null || p.RemovalTargets == null || p.Parameters.Count > 2000)
             throw new InvalidOperationException("버전5 속성규격 룰셋의 출처·매개변수 표를 확인하세요. 다른 규칙과 혼합할 수 없습니다.");
         if (p.RemoveOnly)
         {

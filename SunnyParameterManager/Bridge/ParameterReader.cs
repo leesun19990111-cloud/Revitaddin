@@ -65,6 +65,9 @@ internal sealed class ParameterReader(Document doc, ModelSnapshot model)
             .Concat(doc.ProjectInformation == null || query != null && !query.Scopes.Contains("프로젝트 정보") ? [] : new Element[] { doc.ProjectInformation });
         int errors = 0;
         var cleanup = query?.IncludeCleanup == true || query?.IncludeTypeCodeFix == true ? new CleanupReader(doc) : null;
+        var selectedParameters = query?.IndexParameters();
+        var readIfc = selectedParameters?.Keys.Contains(KacRulePlanner.IfcTypeKey) == true ||
+            selectedParameters?.Keys.Contains(KacRulePlanner.IfcInstanceKey) == true;
         foreach (var element in elements.DistinctBy(e => e.UniqueId))
         {
             if (query != null)
@@ -87,7 +90,7 @@ internal sealed class ParameterReader(Document doc, ModelSnapshot model)
                     if (parameter != null && parameters.All(p => p.Id != parameter.Id)) parameters.Add(parameter);
                 }
             }
-            if (query?.Keys.Contains(KacRulePlanner.IfcTypeKey) == true || query?.Keys.Contains(KacRulePlanner.IfcInstanceKey) == true)
+            if (readIfc)
             {
                 var id = element is ElementType ? BuiltInParameter.IFC_EXPORT_ELEMENT_TYPE_AS : BuiltInParameter.IFC_EXPORT_ELEMENT_AS;
                 var parameter = element.get_Parameter(id);
@@ -103,7 +106,8 @@ internal sealed class ParameterReader(Document doc, ModelSnapshot model)
             {
                 try
                 {
-                    if (p.Definition != null && (query == null || query.Includes(p.Definition.Name, Key(p))))
+                    if (p.Definition is { } definition && (selectedParameters is not { } selected ||
+                        selected.Names.Contains(definition.Name) || selected.Keys.Count > 0 && selected.Keys.Contains(Key(p))))
                     {
                         var row = Read(element, p, query == null || query.IncludeOuterMaterial);
                         if (cleanup != null)

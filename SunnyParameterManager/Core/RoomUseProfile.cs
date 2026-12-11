@@ -57,11 +57,9 @@ public static class RoomUsePlanner
 
     public static void Validate(RuleSet file)
     {
-        var p = file.RoomUse;
-        if (file.Version != 11 || string.IsNullOrWhiteSpace(file.Name) || file.SampleOnly || file.Rules?.Count != 0 ||
-            file.Kac != null || file.Space != null || file.Spec != null || file.Cleanup || file.MaterialAudit || file.TypeCodeFix ||
-            file.ProjectBasePointAudit || file.RebuildCentral || file.ProjectParameterTransfer || file.RoomReview || file.PreserveWorksets?.Count != 0 ||
-            p == null || string.IsNullOrWhiteSpace(p.Source) || !Regex.IsMatch(p.SourceSha256 ?? "", "^[0-9A-Fa-f]{64}$") ||
+        RulePlanner.ValidateLayout(file, RuleKind.RoomUse);
+        var p = file.RoomUse!;
+        if (string.IsNullOrWhiteSpace(p.Source) || !Regex.IsMatch(p.SourceSha256 ?? "", "^[0-9A-Fa-f]{64}$") ||
             p.ProcedureVersion is not (1 or 2 or 3) || p.UseAliases == null || p.UseAliases.Count > 100 ||
             p.CaseStudyAliases == null || p.CaseStudyAliases.Count > 500 ||
             p.ProcedureVersion != 3 && (p.CaseStudyAliases.Count > 0 || p.ClearUnmatchedRoomValues) ||

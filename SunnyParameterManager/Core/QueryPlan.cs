@@ -66,9 +66,15 @@ public sealed class QueryPlan
             TransferOnly || IncludeCentralRebuild || IncludeProjectBasePointAudit || IncludeDefinitions || IncludeCleanup || IncludeMaterialAudit || IncludeTypeCodeFix))
             throw new InvalidOperationException("Room 용도 판정은 Room 인스턴스의 실명·용도 필드를 읽습니다.");
     }
-    public bool Includes(string name, string key) => TransferOnly && Keys.Count > 0
-        ? Keys.Contains(key, StringComparer.OrdinalIgnoreCase)
-        : Names.Contains(name, StringComparer.Ordinal) || Keys.Contains(key, StringComparer.OrdinalIgnoreCase);
+    private bool UseKeysOnly => TransferOnly && Keys.Count > 0;
+
+    public bool Includes(string name, string key) =>
+        (!UseKeysOnly && Names.Contains(name, StringComparer.Ordinal)) || Keys.Contains(key, StringComparer.OrdinalIgnoreCase);
+
+    // 이 결과는 파일 조회 동안 재사용한다. 저장하는 QueryPlan의 목록과 형식은 그대로 유지한다.
+    public (HashSet<string> Names, HashSet<string> Keys) IndexParameters() =>
+        (UseKeysOnly ? new(StringComparer.Ordinal) : Names.ToHashSet(StringComparer.Ordinal),
+            Keys.ToHashSet(StringComparer.OrdinalIgnoreCase));
     public bool Covers(QueryPlan required)
     {
         required.Validate();
@@ -86,15 +92,16 @@ public sealed class QueryPlan
     {
         RulePlanner.Validate(rules);
         var plan = new QueryPlan();
-        if (rules.ValueAudit != null) return new QueryPlan { ValueAudit = rules.ValueAudit };
-        if (rules.Version == 10) return ProjectParameterTransfer.DefinitionQuery();
-        if (rules.Version == 16)
+        var kind = rules.GetKind();
+        if (kind == RuleKind.ValueAudit) return new QueryPlan { ValueAudit = rules.ValueAudit };
+        if (kind == RuleKind.ProjectParameterTransfer) return ProjectParameterTransfer.DefinitionQuery();
+        if (kind == RuleKind.LibraryCodeRename)
         {
             plan.Scopes = ["유형"];
             plan.Names = [LibraryCodeRenames.QueryName];
             plan.IncludeLibraryCodeRename = true;
         }
-        else if (rules.Version == 14)
+        else if (kind == RuleKind.TypePropertyReview)
         {
             plan.Scopes = ["유형", "인스턴스", "프로젝트 정보"];
             var settings = rules.TypePropertyReview!.Settings ?? new TypePropertyReviewSettings();
@@ -102,7 +109,7 @@ public sealed class QueryPlan
             plan.TypeReview = TypePropertyReviewQuery.FromSettings(settings);
             plan.IncludeTypePropertyReview = true;
         }
-        else if (rules.Version == 13)
+        else if (kind == RuleKind.GuardhouseRooms)
         {
             plan.Scopes = ["인스턴스"];
             plan.Names = ["실명", "지상지하", "층"];
@@ -110,14 +117,14 @@ public sealed class QueryPlan
             plan.IncludeRoomUse = true;
             plan.RoomIdentityVersion = 3;
         }
-        else if (rules.Version == 12)
+        else if (kind == RuleKind.RoomReview)
         {
             plan.Scopes = ["인스턴스"];
             plan.Names = RoomReviewRules.Fields.ToList();
             plan.IncludeRoomUse = true;
             plan.RoomIdentityVersion = 3;
         }
-        else if (rules.Version == 11)
+        else if (kind == RuleKind.RoomUse)
         {
             plan.Scopes = ["인스턴스"];
             plan.Names = ["실명", "용도"];
@@ -131,50 +138,50 @@ public sealed class QueryPlan
             }
             plan.IncludeRoomUse = true;
         }
-        else if (rules.Version == 9)
+        else if (kind == RuleKind.CentralRebuild)
         {
             plan.Scopes = ["프로젝트 정보"];
             plan.Names = ["중앙모델 파일 상태"];
             plan.IncludeCentralRebuild = true;
         }
-        else if (rules.Version == 8)
+        else if (kind == RuleKind.BasePointAudit)
         {
             plan.Scopes = ["프로젝트 정보"];
             plan.Names = ["프로젝트 기준점 공유대지"];
             plan.IncludeProjectBasePointAudit = true;
         }
-        else if (rules.Version == 7)
+        else if (kind == RuleKind.TypeCodeFix)
         {
             plan.Scopes = ["유형"];
             plan.Names = ["유형명 정리"];
             plan.IncludeTypeCodeFix = true;
         }
-        else if (rules.Version == 6)
+        else if (kind == RuleKind.MaterialAudit)
         {
             plan.Scopes = ["유형", "인스턴스"];
             plan.Names = ["재료"];
             plan.IncludeMaterialAudit = true;
         }
-        else if (rules.Version == 5)
+        else if (kind == RuleKind.PropertyDefinitions)
         {
             // 정의 목록이 본체다. 프로젝트 정보만 함께 읽어 요소 전체 수집을 피한다.
             plan.Scopes = ["프로젝트 정보"];
             plan.Names = rules.Spec!.RemoveOnly ? rules.Spec.RemovalTargets.SelectMany(t => new[] { t.Name, t.KeepName }).Where(n => n.Length > 0).Distinct().ToList() : rules.Spec.Parameters.Select(p => p.Name).Distinct().ToList();
             plan.IncludeDefinitions = true;
         }
-        else if (rules.Version == 4)
+        else if (kind == RuleKind.ModelCleanup)
         {
             plan.Scopes = ["유형", "인스턴스"];
             plan.Names = ["유형명 정리", .. CleanupPlanner.Flags];
             plan.Keys = [CleanupPlanner.WorksetKey, CleanupPlanner.RoomKey, KacRulePlanner.IfcInstanceKey];
             plan.IncludeCleanup = true;
         }
-        else if (rules.Version == 3)
+        else if (kind == RuleKind.ProjectInformation)
         {
             plan.Scopes = ["프로젝트 정보"]; plan.Names = ["공항코드", "건축물번호"];
             if (rules.Space!.MapAssetNumber) plan.Names.Add("자산번호");
         }
-        else if (rules.Version == 2)
+        else if (kind == RuleKind.KacProperties)
         {
             // 반대 범위의 필드 존재도 기존 KAC 누락 판단에 필요하다. 바인딩/적용 범위는 바꾸지 않는다.
             plan.Scopes = ["유형", "인스턴스"];
@@ -196,11 +203,24 @@ public sealed class QueryPlan
         }
         plan.Validate(); return plan;
     }
+    public bool CanReview(ModelSnapshot model) =>
+        (model.Query == null || model.Query.Covers(this)) &&
+        (RoomIdentityVersion == 0 || model.RoomIdentityVersion >= RoomIdentityVersion) &&
+        (!IncludeCleanup || model.Query?.IncludeCleanup == true) &&
+        (!IncludeLibraryCodeRename || model.Query?.IncludeLibraryCodeRename == true) &&
+        (!IncludeTypeCodeFix || model.Query?.IncludeTypeCodeFix == true) &&
+        (!IncludeDefinitions || model.Definitions != null) &&
+        (!IncludeMaterialAudit || model.MaterialAuditItems != null) &&
+        (!IncludeTypePropertyReview || model.Query?.TypeReview != null &&
+            model.TypePropertyReview?.FormatVersion == TypePropertyReviewSnapshot.CurrentFormatVersion) &&
+        (!IncludeProjectBasePointAudit || model.ProjectBasePointAudit?.FormatVersion == 3) &&
+        (!IncludeCentralRebuild || model.CentralRebuild?.FormatVersion == 2);
+
     public static void RequireCoverage(IEnumerable<ModelSnapshot> models, RuleSet rules)
     {
         var required = FromRules(rules);
         foreach (var model in models)
-            if (model.Query != null && !model.Query.Covers(required) || required.RoomIdentityVersion > 0 && model.RoomIdentityVersion < required.RoomIdentityVersion || required.IncludeCleanup && model.Query?.IncludeCleanup != true || required.IncludeLibraryCodeRename && model.Query?.IncludeLibraryCodeRename != true || required.IncludeTypeCodeFix && model.Query?.IncludeTypeCodeFix != true || required.IncludeDefinitions && model.Definitions == null || required.IncludeMaterialAudit && model.MaterialAuditItems == null || required.IncludeTypePropertyReview && (model.Query?.TypeReview == null || model.TypePropertyReview?.FormatVersion != TypePropertyReviewSnapshot.CurrentFormatVersion) || required.IncludeProjectBasePointAudit && model.ProjectBasePointAudit?.FormatVersion != 3 || required.IncludeCentralRebuild && model.CentralRebuild?.FormatVersion != 2)
+            if (!required.CanReview(model))
                 throw new InvalidOperationException(model.Title + ": 이 룰셋에 필요한 항목을 아직 조회하지 않았습니다. 변경 예정을 적용하거나 정리한 뒤 ‘다시 조회’를 누르세요. 미조회 값은 빈 값이나 ND로 처리하지 않습니다.");
     }
 }

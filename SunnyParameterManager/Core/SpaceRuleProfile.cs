@@ -60,9 +60,9 @@ public static class SpaceRulePlanner
 
     public static void Validate(RuleSet file)
     {
-        var p = file.Space;
-        if (file.Version != 3 || string.IsNullOrWhiteSpace(file.Name) || file.Kac != null || file.Rules == null || file.Rules.Count != 0 ||
-            p == null || p.Scope != "프로젝트 정보" || p.UnresolvedPolicy != "건축물번호유지-확인필요" || p.MissingBuildingNumberValue is not ("" or "ND") || string.IsNullOrWhiteSpace(p.Source) ||
+        RulePlanner.ValidateLayout(file, RuleKind.ProjectInformation);
+        var p = file.Space!;
+        if (p.Scope != "프로젝트 정보" || p.UnresolvedPolicy != "건축물번호유지-확인필요" || p.MissingBuildingNumberValue is not ("" or "ND") || string.IsNullOrWhiteSpace(p.Source) ||
             !Format(p.SourceSha256, @"\A[0-9a-fA-F]{64}\z") || p.Buildings == null || p.Buildings.Count is < 1 or > 5000 ||
             p.MissingAssetNumberValue is not ("" or "ND") || !p.MapAssetNumber && (p.MissingAssetNumberValue != "" || p.AddMissingAssetParameter))
             throw new InvalidOperationException("버전3 공간파일 룰셋의 프로젝트 정보 범위·유지 정책·출처·건물 표를 확인하세요. 다른 규칙과 혼합할 수 없습니다.");
