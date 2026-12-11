@@ -56,15 +56,21 @@ public partial class FolderSearchWindow : Window
     private async void Search(object sender, RoutedEventArgs e)
     {
         if (_search != null) return;
-        if (_roots.Count == 0 || string.IsNullOrWhiteSpace(ContainsBox.Text)) { SearchStatus.Text = "폴더와 파일명에 포함할 문자열을 지정하세요."; return; }
+        var filters = new RvtFileNameFilters(SearchLines(ContainsBox.Text), SearchLines(StartsWithBox.Text),
+            SearchLines(EndsWithBox.Text), RequireAllKindsBox.IsChecked == true);
+        if (_roots.Count == 0 || filters.Contains.Count + filters.StartsWith.Count + filters.EndsWith.Count == 0)
+        {
+            SearchStatus.Text = "폴더를 추가하고 파일명 검색어를 하나 이상 입력하세요.";
+            return;
+        }
         Invalidate();
-        var roots = _roots.ToArray(); var contains = ContainsBox.Text; var recursive = RecursiveBox.IsChecked == true; var backups = ExcludeBackupsBox.IsChecked == true;
+        var roots = _roots.ToArray(); var recursive = RecursiveBox.IsChecked == true; var backups = ExcludeBackupsBox.IsChecked == true;
         using var cancellation = new CancellationTokenSource(); _search = cancellation;
         SearchControls.IsEnabled = SearchButton.IsEnabled = false; StopSearchButton.IsEnabled = true;
         SearchStatus.Text = "파일명을 검색하고 있습니다. Revit 모델은 아직 열지 않습니다."; UpdateCount();
         try
         {
-            var result = await Task.Run(() => RvtFileSearch.Find(roots, contains, recursive, backups, cancellation.Token));
+            var result = await Task.Run(() => RvtFileSearch.Find(roots, filters, recursive, backups, cancellation.Token));
             cancellation.Token.ThrowIfCancellationRequested();
             if (_closed) return;
             PresentResults(result);
@@ -77,6 +83,8 @@ public partial class FolderSearchWindow : Window
             if (!_closed) { SearchControls.IsEnabled = SearchButton.IsEnabled = true; StopSearchButton.IsEnabled = false; UpdateCount(); }
         }
     }
+    private static string[] SearchLines(string text) => text.Split(['\r', '\n'],
+        StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
     private void PresentResults(RvtSearchResult result)
     {
         var omitted = result.Files.Count(p => _registered.Contains(p));
