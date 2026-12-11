@@ -11,20 +11,58 @@
   <StackPanel Grid.Row="1" x:Name="SearchControls">
    <WrapPanel Margin="0,0,0,8"><Button Content="폴더 추가 (여러 개 선택)" Click="AddFolders"/><Button Content="선택 폴더 제거" Click="RemoveFolders"/></WrapPanel>
    <ListBox x:Name="RootsList" Height="82" SelectionMode="Extended" Margin="0,0,0,10" ScrollViewer.HorizontalScrollBarVisibility="Auto"/>
-   <TextBlock Text="파일명 검색어는 한 줄에 하나씩 입력하세요. 끝 검색은 .rvt를 생략할 수 있습니다." TextWrapping="Wrap" Foreground="#526474" Margin="0,0,0,5"/>
+   <TextBlock Text="여러 검색어는 ‘+ 검색어’로 추가하세요. 끝 검색에서 .rvt는 생략할 수 있습니다." TextWrapping="Wrap" Foreground="#526474" Margin="0,0,0,5"/>
    <Grid Margin="0,0,0,8">
+    <Grid.Resources>
+     <Style x:Key="SearchTermBoxStyle" TargetType="TextBox">
+      <Setter Property="MinHeight" Value="26"/>
+      <Setter Property="MaxHeight" Value="44"/>
+      <Setter Property="Padding" Value="6,2"/>
+      <Setter Property="BorderBrush" Value="#C9CED3"/>
+      <Setter Property="AcceptsReturn" Value="True"/>
+      <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+      <EventSetter Event="TextChanged" Handler="CriteriaChanged"/>
+      <EventSetter Event="PreviewKeyDown" Handler="SearchTermKeyDown"/>
+     </Style>
+     <Style x:Key="SearchTermButtonStyle" TargetType="Button">
+      <Setter Property="Padding" Value="6,1"/>
+      <Setter Property="MinHeight" Value="22"/>
+      <Setter Property="Margin" Value="0"/>
+     </Style>
+    </Grid.Resources>
     <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
     <StackPanel Margin="0,0,8,0">
-     <TextBlock Text="포함" Margin="0,0,0,3"/>
-     <TextBox x:Name="ContainsBox" AcceptsReturn="True" Height="53" VerticalScrollBarVisibility="Auto" TextChanged="CriteriaChanged" AutomationProperties.Name="파일명에 포함할 검색어"/>
+     <DockPanel Margin="0,0,0,3">
+      <Button DockPanel.Dock="Right" Content="+ 검색어" Style="{StaticResource SearchTermButtonStyle}" Tag="{Binding ElementName=ContainsTerms}" Click="AddSearchTerm" AutomationProperties.Name="포함 검색어 추가"/>
+      <TextBlock Text="포함" VerticalAlignment="Center"/>
+     </DockPanel>
+     <ScrollViewer MaxHeight="61" VerticalScrollBarVisibility="Auto">
+      <StackPanel x:Name="ContainsTerms" Tag="포함 검색어">
+       <DockPanel><TextBox x:Name="ContainsBox" Style="{StaticResource SearchTermBoxStyle}" AutomationProperties.Name="파일명에 포함할 검색어"/></DockPanel>
+      </StackPanel>
+     </ScrollViewer>
     </StackPanel>
     <StackPanel Grid.Column="1" Margin="0,0,8,0">
-     <TextBlock Text="시작" Margin="0,0,0,3"/>
-     <TextBox x:Name="StartsWithBox" AcceptsReturn="True" Height="53" VerticalScrollBarVisibility="Auto" TextChanged="CriteriaChanged" AutomationProperties.Name="파일명의 시작 검색어" ToolTip="예: PUS-, CJU-를 각각 한 줄씩 입력"/>
+     <DockPanel Margin="0,0,0,3">
+      <Button DockPanel.Dock="Right" Content="+ 검색어" Style="{StaticResource SearchTermButtonStyle}" Tag="{Binding ElementName=StartsWithTerms}" Click="AddSearchTerm" AutomationProperties.Name="시작 검색어 추가"/>
+      <TextBlock Text="시작" VerticalAlignment="Center"/>
+     </DockPanel>
+     <ScrollViewer MaxHeight="61" VerticalScrollBarVisibility="Auto">
+      <StackPanel x:Name="StartsWithTerms" Tag="시작 검색어">
+       <DockPanel><TextBox x:Name="StartsWithBox" Style="{StaticResource SearchTermBoxStyle}" AutomationProperties.Name="파일명의 시작 검색어"/></DockPanel>
+      </StackPanel>
+     </ScrollViewer>
     </StackPanel>
     <StackPanel Grid.Column="2">
-     <TextBlock Text="끝" Margin="0,0,0,3"/>
-     <TextBox x:Name="EndsWithBox" AcceptsReturn="True" Height="53" VerticalScrollBarVisibility="Auto" TextChanged="CriteriaChanged" AutomationProperties.Name="파일명의 끝 검색어" ToolTip="예: -SP, -SA를 각각 한 줄씩 입력"/>
+     <DockPanel Margin="0,0,0,3">
+      <Button x:Name="AddEndsWithButton" DockPanel.Dock="Right" Content="+ 검색어" Style="{StaticResource SearchTermButtonStyle}" Tag="{Binding ElementName=EndsWithTerms}" Click="AddSearchTerm" AutomationProperties.Name="끝 검색어 추가"/>
+      <TextBlock Text="끝" VerticalAlignment="Center"/>
+     </DockPanel>
+     <ScrollViewer MaxHeight="61" VerticalScrollBarVisibility="Auto">
+      <StackPanel x:Name="EndsWithTerms" Tag="끝 검색어">
+       <DockPanel><TextBox x:Name="EndsWithBox" Style="{StaticResource SearchTermBoxStyle}" AutomationProperties.Name="파일명의 끝 검색어"/></DockPanel>
+      </StackPanel>
+     </ScrollViewer>
     </StackPanel>
    </Grid>
    <WrapPanel Margin="0,0,0,10">

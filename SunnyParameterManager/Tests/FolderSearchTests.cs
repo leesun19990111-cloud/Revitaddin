@@ -83,6 +83,7 @@ internal static class FolderSearchTests
         {
             render(w, "folder-search-" + size.Item1, size.Item1, size.Item2);
             check(((DataGrid)w.FindName("CandidatesGrid")).ActualHeight > 130 && ((Button)w.FindName("ConfirmButton")).ActualWidth > 100, "폴더 검색 화면 최소 영역 " + size.Item1);
+            check(((TextBox)w.FindName("EndsWithBox")).ActualHeight <= 32, "기본 검색란은 한 줄 높이 " + size.Item1);
         }
         ((TextBox)w.FindName("ContainsBox")).Text = "-SP";
         check(((DataGrid)w.FindName("CandidatesGrid")).Items.Count == 0 && !((Button)w.FindName("ConfirmButton")).IsEnabled, "검색 조건 변경 시 이전 후보 적용 방지");
@@ -90,7 +91,18 @@ internal static class FolderSearchTests
         roots.Clear(); roots.Add(modes);
         ((TextBox)w.FindName("ContainsBox")).Text = "";
         ((TextBox)w.FindName("StartsWithBox")).Text = "PUS-\r\n\r\n CJU-";
-        ((TextBox)w.FindName("EndsWithBox")).Text = "-SP\n -SA";
+        ((TextBox)w.FindName("EndsWithBox")).Text = "-SP";
+        var suffixPanel = (StackPanel)w.FindName("EndsWithTerms");
+        var addSuffix = (Button)w.FindName("AddEndsWithButton");
+        addSuffix.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        check(suffixPanel.Children.Count == 2, "끝에 검색어 추가 버튼이 별도 입력칸을 표시함");
+        ((DockPanel)suffixPanel.Children[1]).Children.OfType<TextBox>().Single().Text = "-SA";
+        addSuffix.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        var extra = (DockPanel)suffixPanel.Children[2];
+        extra.Children.OfType<TextBox>().Single().Text = "-검토";
+        extra.Children.OfType<Button>().Single().RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        check(suffixPanel.Children.Count == 2, "추가 검색어 입력칸 제거");
+        render(w, "folder-search-multiple-ends", 800, 640);
         var allKinds = (CheckBox)w.FindName("RequireAllKindsBox");
         allKinds.IsChecked = true;
         allKinds.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
@@ -113,7 +125,7 @@ internal static class FolderSearchTests
             SynchronizationContext.SetSynchronizationContext(previousContext);
         }
         check(searchButton.IsEnabled && ((DataGrid)w.FindName("CandidatesGrid")).Items.Cast<RvtCandidate>().Select(c => c.Path)
-            .ToHashSet().SetEquals([pus, cju]), "폴더 검색 창의 줄별 시작·끝 조건이 실제 검색으로 전달됨");
+            .ToHashSet().SetEquals([pus, cju]), "붙여넣은 시작 검색어와 개별 끝 검색어를 함께 전달함");
         allKinds.IsChecked = false;
         allKinds.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         check(((DataGrid)w.FindName("CandidatesGrid")).Items.Count == 0 && !((Button)w.FindName("ConfirmButton")).IsEnabled,

@@ -1,5 +1,9 @@
 # 독립 매개변수 관리자
 
+## 0.9.27 — 폴더 검색어 입력칸 추가
+
+- 포함·시작·끝의 기본 입력란을 한 줄 높이로 줄인다. 각 종류의 ‘+ 검색어’나 입력칸에서 Enter를 누르면 개별 칸이 추가되며 ‘−’로 제거할 수 있다. 여러 줄 붙여넣기 및 기존 일치 조건 판정을 유지한다.
+
 ## 0.9.26 — KAC 입력과 유형속성검토 기준 공유
 
 - Version14의 `TypePropertyReview`에서 `BuildingNumberFromFileName`, `UseParentClassification`, `UseNearestClassification`, `MissingClassificationValue`를 입력 룰셋과 같은 의미로 지원한다. 입력과 검토는 공통 분류 조회 및 중앙파일명 판정을 사용한다.
