@@ -63,6 +63,38 @@ internal static class KacRuleTests
             ModelPath = renameRows[0].ModelPath, OwnerId = "project", Scope = "프로젝트 정보", Name = "건축물번호", ParameterKey = "building",
             HasValue = true, Raw = "기존번호", Display = "기존번호", Storage = "String", Editor = "텍스트", DataType = "autodesk.spec:spec.string-2.0.0"
         };
+        const string fileNumberRule = """
+            {"Version":2,"Name":"파일명 건축물번호와 제작정보","Kac":{
+            "ManufacturerInfo":"KAC-v1.0","Company":"ND","MaterialPolicy":"외측-상단-천장하단-단일재료",
+            "UnresolvedPolicy":"기존값유지-확인필요","SelectedFields":["제작정보"],"InstanceFields":["제작정보"],
+            "BuildingNumberFromFileName":true}}
+            """;
+        var fileNumber = RulePlanner.Parse(fileNumberRule);
+        var fileNumberQuery = QueryPlan.FromRules(fileNumber);
+        check(fileNumberQuery.Names.ToHashSet().SetEquals(["건축물번호", "제작정보"]) &&
+            fileNumberQuery.Scopes.Contains("프로젝트 정보") && !fileNumberQuery.IncludeOuterMaterial,
+            "파일번호·제작정보 룰셋 전용 조회");
+        var fileNumberRows = Rows(path: building.ModelPath);
+        var buildPlan = Plan([.. fileNumberRows, building], fileNumber);
+        var numberEdit = buildPlan.Edits.Single(e => e.Field == "건축물번호");
+        check(buildPlan.Edits.Count == 2 && numberEdit.Value == "1A002-1" && numberEdit.BuildingNumberFromFileName &&
+            buildPlan.Edits.Single(e => e.Field == "제작정보").Value == "KAC-v1.0" && building.Raw == "기존번호",
+            "엑셀 표 없이 파일번호와 제작정보만 기존값 교체로 검토");
+        var previousCentralPath = building.ProjectCentralPath;
+        building.ProjectCentralPath = @"Z:\BIM\mwx_1d005-0-관리동-SP.rvt";
+        var centralEdit = Plan([building], fileNumber).Edits.Single();
+        check(centralEdit.Value == "1D005-0", "로컬 이름보다 중앙파일명 우선, 0과 소문자 처리");
+        SpaceRulePlanner.VerifySavedBuildingPlan(centralEdit, building.ProjectCentralPath);
+        reject(() => SpaceRulePlanner.VerifySavedBuildingPlan(centralEdit, @"Z:\BIM\MWX-1D006-0-관리동-SP.rvt"),
+            "적용 전 모델명의 번호 변경을 발견하면 중단");
+        foreach (var invalid in new[] { "PUS-1A001-10-관제탑-SA.rvt", "PUS-11A001-1-SA.rvt", "GMP-1A001-1-SA.rvt", "복사_CJU-1A001-1-SA.rvt" })
+        {
+            building.ProjectCentralPath = invalid;
+            var invalidPlan = Plan([building], fileNumber);
+            check(invalidPlan.Edits.Count == 0 && invalidPlan.Notes.Any(note => note.Contains("확인 필요")), "파일번호 형식 밖은 기존값 유지 " + invalid);
+            reject(() => SpaceRulePlanner.VerifySavedBuildingPlan(centralEdit, invalid), "적용 시 형식 밖 파일명의 저장된 계획 거부");
+        }
+        building.ProjectCentralPath = previousCentralPath;
         ParameterRow NameRow(string id, string raw, string key, string group) => new()
         {
             ModelPath = renameRows[0].ModelPath, OwnerId = id, ParameterKey = key, Raw = raw, Display = raw,

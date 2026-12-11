@@ -26,6 +26,8 @@ public sealed class KacRuleProfile
     public List<string> SelectedFields { get; set; } = [];
     public List<SpaceBuilding> Buildings { get; set; } = [];
     public string MissingBuildingNumberValue { get; set; } = "";
+    public bool BuildingNumberFromFileName { get; set; }
+    internal bool IncludesBuildingNumbers => BuildingNumberFromFileName || Buildings.Count > 0;
 }
 public sealed class KacClassification
 {
@@ -64,7 +66,7 @@ public static class KacRulePlanner
         if (string.IsNullOrWhiteSpace(file.Name) || file.Space != null || file.Rules == null || file.Rules.Count != 0 || p == null || p.Scope != "유형" ||
             p.MaterialPolicy != "외측-상단-천장하단-단일재료" || p.UnresolvedPolicy != "기존값유지-확인필요" ||
             string.IsNullOrWhiteSpace(p.ManufacturerInfo) || string.IsNullOrWhiteSpace(p.Company) || p.Sources == null ||
-            p.Classification == null || p.Classification.Count is < 1 or > 5000 || p.Ifc == null || p.Ifc.Count is < 1 or > 200 ||
+            p.Classification == null || p.Classification.Count > 5000 || p.Ifc == null || p.Ifc.Count > 200 ||
             p.UnresolvedMaterialValue is not ("" or "ND") ||
             p.SelectedFields == null || p.SelectedFields.Distinct().Count() != p.SelectedFields.Count ||
             p.SelectedFields.Any(n => !Fields.Contains(n) && !(n == "층" && p.NormalizeFloorName)) ||
@@ -76,6 +78,11 @@ public static class KacRulePlanner
             p.InstanceFields == null || p.InstanceFields.Distinct().Count() != p.InstanceFields.Count ||
             p.InstanceFields.Any(n => !Fields.Contains(n) && !(n == "층" && p.NormalizeFloorName)))
             throw new InvalidOperationException("버전2 KAC 룰셋의 유형 범위·재료/미확인 정책·고정값·매핑표를 확인하세요. 일반 규칙과 혼합할 수 없습니다.");
+        var fields = TargetFields(p).ToHashSet(StringComparer.Ordinal);
+        if ((!p.BuildingNumberFromFileName || fields.Contains("KBIMS-부위코드") || fields.Contains("조달청표준공사코드")) && p.Classification.Count == 0 ||
+            (!p.BuildingNumberFromFileName || fields.Contains(Fields[0])) && p.Ifc.Count == 0 ||
+            p.BuildingNumberFromFileName && (p.Buildings.Count != 0 || p.MissingBuildingNumberValue.Length != 0))
+            throw new InvalidOperationException("사용하는 KAC 기준표를 지정하세요. 파일명에서 직접 건축물번호를 읽는 옵션에는 건물 기준표나 누락 대체값을 함께 지정할 수 없습니다.");
         var codes = new HashSet<string>(StringComparer.Ordinal);
         foreach (var row in p.Classification)
             if (row == null || !Format(row.Code, @"\A[A-Z]{2}[0-9]{4}\z") || !codes.Add(row.Code) || row.Kbims == null || row.Procurement == null ||
@@ -134,20 +141,15 @@ public static class KacRulePlanner
         {
             var info = projects[modelPath];
             var path = info.FirstOrDefault(r => !string.IsNullOrWhiteSpace(r.ProjectCentralPath))?.ProjectCentralPath ?? modelPath;
-            var coded = BuildingFileMatch.Parse(path);
             var label = Path.GetFileNameWithoutExtension(path) + " / 건축물번호";
             var candidates = info.Where(r => r.Name == "건축물번호").ToList();
             var owner = info.FirstOrDefault() ?? new ParameterRow { ModelPath = modelPath, ModelTitle = Path.GetFileNameWithoutExtension(path), Scope = "프로젝트 정보" };
             void Report(string reason, string? expected = null, bool planned = false) =>
                 plan.RecordKacBlanks(profile, owner, candidates, "건축물번호", expected, reason, planned);
             if (profile.FillMissingOnly && PreservePopulated(candidates, pending)) continue;
-            if (coded == null)
-            {
-                Report("중앙파일명에서 관리코드·소유구분을 확인할 수 없습니다.");
-                plan.Notes.Add(label + ": 확인 필요 — 중앙파일명에서 관리코드·소유구분을 확인할 수 없습니다.");
-                continue;
-            }
-            var decision = coded.Resolve(profile.Buildings, profile.MissingBuildingNumberValue);
+            var decision = profile.BuildingNumberFromFileName ? DecideFileNumber(path) :
+                BuildingFileMatch.Parse(path)?.Resolve(profile.Buildings, profile.MissingBuildingNumberValue) ??
+                new BuildingDecision(null, "중앙파일명에서 관리코드·소유구분을 확인할 수 없습니다.");
             if (decision.Value == null || candidates.Count != 1)
             {
                 Report(decision.Reason, decision.Value);
@@ -166,12 +168,21 @@ public static class KacRulePlanner
             foreach (var edit in EditPlanner.Stage([row], decision.Value))
             {
                 Report(decision.Reason, decision.Value, planned: true);
-                edit.CheckedBuildingNumber = true;
+                edit.CheckedBuildingNumber = !profile.BuildingNumberFromFileName;
+                edit.BuildingNumberFromFileName = profile.BuildingNumberFromFileName;
                 edit.Reason = label + " / " + decision.Reason;
                 plan.Edits.Add(edit);
             }
             plan.Notes.Add($"{label}: {row.Display} → {decision.Value} · {decision.Reason}");
         }
+    }
+
+    private static BuildingDecision DecideFileNumber(string path)
+    {
+        var number = BuildingFileMatch.NumberFromFileName(path);
+        return number == null
+            ? new(null, "PUS·CJU·MWX 파일명에서 공항코드 다음의 다섯 자리-한 자리 건축물번호를 확인할 수 없습니다.")
+            : new(number, "RVT 파일명에서 직접 확인");
     }
 
     private static bool PreservePopulated(List<ParameterRow> candidates, Dictionary<string, ValueEdit> pending)
@@ -361,7 +372,7 @@ public static class KacRulePlanner
         if (changed.ContainsKey("재료명") && profile.UnresolvedMaterialValue == "ND") plan.Notes.Add($"재료 미확인 → ND 변경 예정 {materialFallbacks:N0}개. 기존 KAC 대상만 적용하며, 재료 조회 실패·정보 누락·실제 읽기전용은 제외합니다.");
         plan.Notes.Add(profile.InstanceFields.Count == 0 ? "유형 매개변수만 변경합니다." : "배치 요소 추가 대상: " + string.Join(", ", fields.Where(profile.InstanceFields.Contains)) + ". 실제 유형 식별자로 연결합니다.");
         if (profile.FillMissingOnly) plan.Notes.Add("공란 보완: 조회 시 값이 있던 매개변수는 유지합니다.");
-        if (profile.Buildings.Count > 0) PlanBuildingNumbers(profile, all, pendingByKey, plan);
+        if (profile.IncludesBuildingNumbers) PlanBuildingNumbers(profile, all, pendingByKey, plan);
         plan.Notes.Add("확인 필요 항목은 기존값을 유지합니다.");
         plan.Notes.AddRange(notes);
         return plan;

@@ -10,6 +10,16 @@ internal sealed partial record BuildingFileMatch(string Airport, string Code, st
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 100)]
     private static partial Regex CodeForm();
 
+    [GeneratedRegex(@"\A(?:PUS|CJU|MWX)[-_]([A-Z0-9]{5}-[A-Z0-9])(?:[-_].+)?\.rvt\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 100)]
+    private static partial Regex FileNumberForm();
+
+    internal static string? NumberFromFileName(string path)
+    {
+        var match = FileNumberForm().Match(Path.GetFileName(path.Replace('\\', '/')));
+        return match.Success ? match.Groups[1].Value.ToUpperInvariant() : null;
+    }
+
     internal static BuildingFileMatch? Parse(string path)
     {
         var m = CodeForm().Match(Path.GetFileName(path.Replace('\\', '/')));

@@ -182,7 +182,7 @@ public sealed class QueryPlan
             plan.Names = KacRulePlanner.TargetFields(profile).ToList();
             if (plan.Names.Contains("다음으로 IFC로 내보내기")) plan.Keys = [KacRulePlanner.IfcTypeKey, KacRulePlanner.IfcInstanceKey];
             plan.IncludeOuterMaterial = plan.Names.Contains("재료명");
-            if (profile.Buildings.Count > 0)
+            if (profile.IncludesBuildingNumbers)
             {
                 plan.Scopes.Add("프로젝트 정보");
                 plan.Names.Add("건축물번호");

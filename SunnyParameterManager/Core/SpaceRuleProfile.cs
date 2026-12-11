@@ -107,6 +107,12 @@ public static class SpaceRulePlanner
     public static void VerifySavedBuildingPlan(ValueEdit edit, string sourcePath)
     {
         if (edit.Original.Scope != "프로젝트 정보" || edit.Field != "건축물번호") return;
+        if (edit.BuildingNumberFromFileName)
+        {
+            var number = BuildingFileMatch.NumberFromFileName(sourcePath);
+            if (number != null && number == edit.Value) return;
+            throw new InvalidOperationException("RVT 파일명의 건축물번호가 변경 예정 값과 다릅니다. 모델을 다시 조회하세요.");
+        }
         var previousRule = edit.Reason.StartsWith("룰셋: ", StringComparison.Ordinal) &&
             edit.Reason.Contains("Model Data 작성", StringComparison.OrdinalIgnoreCase);
         if (!edit.CheckedBuildingNumber && !previousRule) return;
