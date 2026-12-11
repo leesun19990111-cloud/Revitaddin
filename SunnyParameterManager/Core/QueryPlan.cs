@@ -91,124 +91,111 @@ public sealed class QueryPlan
     public static QueryPlan FromRules(RuleSet rules)
     {
         RulePlanner.Validate(rules);
-        var plan = new QueryPlan();
         var kind = rules.GetKind();
         if (kind == RuleKind.ValueAudit) return new QueryPlan { ValueAudit = rules.ValueAudit };
         if (kind == RuleKind.ProjectParameterTransfer) return ProjectParameterTransfer.DefinitionQuery();
-        if (kind == RuleKind.LibraryCodeRename)
+        QueryPlan plan = kind switch
         {
-            plan.Scopes = ["유형"];
-            plan.Names = [LibraryCodeRenames.QueryName];
-            plan.IncludeLibraryCodeRename = true;
-        }
-        else if (kind == RuleKind.TypePropertyReview)
-        {
-            plan.Scopes = ["유형", "인스턴스", "프로젝트 정보"];
-            var settings = rules.TypePropertyReview!.Settings ?? new TypePropertyReviewSettings();
-            plan.Names = settings.Columns.Select(c => c.Field).Distinct(StringComparer.Ordinal).ToList();
-            plan.TypeReview = TypePropertyReviewQuery.FromSettings(settings);
-            plan.IncludeTypePropertyReview = true;
-        }
-        else if (kind == RuleKind.GuardhouseRooms)
-        {
-            plan.Scopes = ["인스턴스"];
-            plan.Names = ["실명", "지상지하", "층"];
-            plan.Keys = [GuardhouseRoomRules.NameKey, GuardhouseRoomRules.NumberKey, GuardhouseRoomRules.LevelKey];
-            plan.IncludeRoomUse = true;
-            plan.RoomIdentityVersion = 3;
-        }
-        else if (kind == RuleKind.RoomReview)
-        {
-            plan.Scopes = ["인스턴스"];
-            plan.Names = RoomReviewRules.Fields.ToList();
-            plan.IncludeRoomUse = true;
-            plan.RoomIdentityVersion = 3;
-        }
-        else if (kind == RuleKind.RoomUse)
-        {
-            plan.Scopes = ["인스턴스"];
-            plan.Names = ["실명", "용도"];
-            if (rules.RoomUse!.SpaceClassification) plan.Names.Add("공간분류코드");
-            if (rules.RoomUse.Finish != null)
+            RuleKind.LibraryCodeRename => new()
             {
-                plan.Names.AddRange(RoomFinishMatcher.Fields);
-                plan.Names.AddRange(RoomFinishMatcher.ContextFields);
-                plan.Keys = [GuardhouseRoomRules.NumberKey, GuardhouseRoomRules.LevelKey];
-                plan.RoomIdentityVersion = 3;
-            }
-            plan.IncludeRoomUse = true;
-        }
-        else if (kind == RuleKind.CentralRebuild)
-        {
-            plan.Scopes = ["프로젝트 정보"];
-            plan.Names = ["중앙모델 파일 상태"];
-            plan.IncludeCentralRebuild = true;
-        }
-        else if (kind == RuleKind.BasePointAudit)
-        {
-            plan.Scopes = ["프로젝트 정보"];
-            plan.Names = ["프로젝트 기준점 공유대지"];
-            plan.IncludeProjectBasePointAudit = true;
-        }
-        else if (kind == RuleKind.TypeCodeFix)
-        {
-            plan.Scopes = ["유형"];
-            plan.Names = ["유형명 정리"];
-            plan.IncludeTypeCodeFix = true;
-        }
-        else if (kind == RuleKind.MaterialAudit)
-        {
-            plan.Scopes = ["유형", "인스턴스"];
-            plan.Names = ["재료"];
-            plan.IncludeMaterialAudit = true;
-        }
-        else if (kind == RuleKind.PropertyDefinitions)
-        {
-            // 정의 목록이 본체다. 프로젝트 정보만 함께 읽어 요소 전체 수집을 피한다.
-            plan.Scopes = ["프로젝트 정보"];
-            plan.Names = rules.Spec!.RemoveOnly ? rules.Spec.RemovalTargets.SelectMany(t => new[] { t.Name, t.KeepName }).Where(n => n.Length > 0).Distinct().ToList() : rules.Spec.Parameters.Select(p => p.Name).Distinct().ToList();
-            plan.IncludeDefinitions = true;
-        }
-        else if (kind == RuleKind.ModelCleanup)
-        {
-            plan.Scopes = ["유형", "인스턴스"];
-            plan.Names = ["유형명 정리", .. CleanupPlanner.Flags];
-            plan.Keys = [CleanupPlanner.WorksetKey, CleanupPlanner.RoomKey, KacRulePlanner.IfcInstanceKey];
-            plan.IncludeCleanup = true;
-        }
-        else if (kind == RuleKind.ProjectInformation)
-        {
-            plan.Scopes = ["프로젝트 정보"]; plan.Names = ["공항코드", "건축물번호"];
-            if (rules.Space!.MapAssetNumber) plan.Names.Add("자산번호");
-        }
-        else if (kind == RuleKind.KacProperties)
-        {
-            // 반대 범위의 필드 존재도 기존 KAC 누락 판단에 필요하다. 바인딩/적용 범위는 바꾸지 않는다.
-            plan.Scopes = ["유형", "인스턴스"];
-            var profile = rules.Kac!;
-            plan.Names = KacRulePlanner.TargetFields(profile).ToList();
-            if (plan.Names.Contains("다음으로 IFC로 내보내기")) plan.Keys = [KacRulePlanner.IfcTypeKey, KacRulePlanner.IfcInstanceKey];
-            plan.IncludeOuterMaterial = plan.Names.Contains("재료명");
-            if (profile.IncludesBuildingNumbers)
+                Scopes = ["유형"], Names = [LibraryCodeRenames.QueryName], IncludeLibraryCodeRename = true
+            },
+            RuleKind.TypePropertyReview => TypeReviewQuery(rules.TypePropertyReview!),
+            RuleKind.GuardhouseRooms => new()
             {
-                plan.Scopes.Add("프로젝트 정보");
-                plan.Names.Add("건축물번호");
+                Scopes = ["인스턴스"], Names = ["실명", "지상지하", "층"], IncludeRoomUse = true, RoomIdentityVersion = 3,
+                Keys = [GuardhouseRoomRules.NameKey, GuardhouseRoomRules.NumberKey, GuardhouseRoomRules.LevelKey]
+            },
+            RuleKind.RoomReview => new()
+            {
+                Scopes = ["인스턴스"], Names = [.. RoomReviewRules.Fields], IncludeRoomUse = true, RoomIdentityVersion = 3
+            },
+            RuleKind.RoomUse => RoomUseQuery(rules.RoomUse!),
+            RuleKind.CentralRebuild => new()
+            {
+                Scopes = ["프로젝트 정보"], Names = ["중앙모델 파일 상태"], IncludeCentralRebuild = true
+            },
+            RuleKind.BasePointAudit => new()
+            {
+                Scopes = ["프로젝트 정보"], Names = ["프로젝트 기준점 공유대지"], IncludeProjectBasePointAudit = true
+            },
+            RuleKind.TypeCodeFix => new()
+            {
+                Scopes = ["유형"], Names = ["유형명 정리"], IncludeTypeCodeFix = true
+            },
+            RuleKind.MaterialAudit => new()
+            {
+                Scopes = ["유형", "인스턴스"], Names = ["재료"], IncludeMaterialAudit = true
+            },
+            RuleKind.PropertyDefinitions => new()
+            {
+                Scopes = ["프로젝트 정보"], IncludeDefinitions = true,
+                Names = (rules.Spec!.RemoveOnly
+                    ? rules.Spec.RemovalTargets.SelectMany(t => new[] { t.Name, t.KeepName }).Where(n => n.Length > 0)
+                    : rules.Spec.Parameters.Select(p => p.Name)).Distinct().ToList()
+            },
+            RuleKind.ModelCleanup => new()
+            {
+                Scopes = ["유형", "인스턴스"], Names = ["유형명 정리", .. CleanupPlanner.Flags], IncludeCleanup = true,
+                Keys = [CleanupPlanner.WorksetKey, CleanupPlanner.RoomKey, KacRulePlanner.IfcInstanceKey]
+            },
+            RuleKind.ProjectInformation => new()
+            {
+                Scopes = ["프로젝트 정보"], Names = rules.Space!.MapAssetNumber ? ["공항코드", "건축물번호", "자산번호"] : ["공항코드", "건축물번호"]
+            },
+            RuleKind.KacProperties => KacQuery(rules.Kac!),
+            _ => new()
+            {
+                Scopes = rules.Rules.Select(r => r.Match.Scope).Distinct().ToList(),
+                Names = rules.Rules.SelectMany(r => r.Set).Select(v => v.Name).Distinct().ToList(),
+                Keys = rules.Rules.SelectMany(r => r.Set).Select(v => v.ParameterKey).OfType<string>().Distinct().ToList()
             }
-        }
-        else
-        {
-            plan.Scopes = rules.Rules.Select(r => r.Match.Scope).Distinct().ToList();
-            plan.Names = rules.Rules.SelectMany(r => r.Set).Select(v => v.Name).Distinct().ToList();
-            plan.Keys = rules.Rules.SelectMany(r => r.Set).Where(v => v.ParameterKey != null).Select(v => v.ParameterKey!).Distinct().ToList();
-        }
-        plan.Validate(); return plan;
+        };
+        plan.Validate();
+        return plan;
     }
+
+    private static QueryPlan TypeReviewQuery(TypePropertyReviewProfile profile)
+    {
+        var settings = profile.Settings ?? new TypePropertyReviewSettings();
+        return new()
+        {
+            Scopes = ["유형", "인스턴스", "프로젝트 정보"], IncludeTypePropertyReview = true,
+            TypeReview = TypePropertyReviewQuery.FromSettings(settings),
+            Names = settings.Columns.Select(c => c.Field).Distinct(StringComparer.Ordinal).ToList()
+        };
+    }
+
+    private static QueryPlan RoomUseQuery(RoomUseProfile profile)
+    {
+        var plan = new QueryPlan { Scopes = ["인스턴스"], Names = ["실명", "용도"], IncludeRoomUse = true };
+        if (profile.SpaceClassification) plan.Names.Add("공간분류코드");
+        if (profile.Finish == null) return plan;
+        plan.Names.AddRange(RoomFinishMatcher.Fields);
+        plan.Names.AddRange(RoomFinishMatcher.ContextFields);
+        plan.Keys = [GuardhouseRoomRules.NumberKey, GuardhouseRoomRules.LevelKey];
+        plan.RoomIdentityVersion = 3;
+        return plan;
+    }
+
+    private static QueryPlan KacQuery(KacRuleProfile profile)
+    {
+        // 누락을 판정할 때 유형과 인스턴스 양쪽의 필드가 필요하다.
+        var plan = new QueryPlan { Scopes = ["유형", "인스턴스"], Names = KacRulePlanner.TargetFields(profile).ToList() };
+        if (plan.Names.Contains("다음으로 IFC로 내보내기"))
+            plan.Keys = [KacRulePlanner.IfcTypeKey, KacRulePlanner.IfcInstanceKey];
+        plan.IncludeOuterMaterial = plan.Names.Contains("재료명");
+        if (profile.IncludesBuildingNumbers)
+        {
+            plan.Scopes.Add("프로젝트 정보");
+            plan.Names.Add("건축물번호");
+        }
+        return plan;
+    }
+
     public bool CanReview(ModelSnapshot model) =>
-        (model.Query == null || model.Query.Covers(this)) &&
+        (model.Query?.Covers(this) ?? !(IncludeCleanup || IncludeLibraryCodeRename || IncludeTypeCodeFix)) &&
         (RoomIdentityVersion == 0 || model.RoomIdentityVersion >= RoomIdentityVersion) &&
-        (!IncludeCleanup || model.Query?.IncludeCleanup == true) &&
-        (!IncludeLibraryCodeRename || model.Query?.IncludeLibraryCodeRename == true) &&
-        (!IncludeTypeCodeFix || model.Query?.IncludeTypeCodeFix == true) &&
         (!IncludeDefinitions || model.Definitions != null) &&
         (!IncludeMaterialAudit || model.MaterialAuditItems != null) &&
         (!IncludeTypePropertyReview || model.Query?.TypeReview != null &&

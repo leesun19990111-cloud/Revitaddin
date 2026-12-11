@@ -15,8 +15,9 @@ public sealed class RuleSet
     public SpaceRuleProfile? Space { get; set; }
     public SpecRuleProfile? Spec { get; set; }
     public bool Cleanup { get; set; }
-    // 버전4 정리에서 현재 작업세트를 유지할 정확한 이름. 비어 있으면 기존 정책 그대로다.
     public List<string> PreserveWorksets { get; set; } = [];
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CleanupWorksetTargets? CleanupWorksets { get; set; }
     public bool MaterialAudit { get; set; }
     public bool TypeCodeFix { get; set; }
     public bool ProjectBasePointAudit { get; set; }
@@ -27,6 +28,8 @@ public sealed class RuleSet
     public RoomUseProfile? RoomUse { get; set; }
     // Room 전체를 읽기 전용 20열 Excel로 내보낸다.
     public bool RoomReview { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? RoomReviewFields { get; set; }
     public TypePropertyReviewProfile? TypePropertyReview { get; set; }
     public ValueAuditProfile? ValueAudit { get; set; }
     public LibraryCodeRenameProfile? LibraryCodeRename { get; set; }
@@ -172,15 +175,25 @@ public static class RulePlanner
         if (profiles.Any(profile => profile.Active != (profile.Kind == expected)))
             throw new InvalidOperationException($"버전 {file.Version}의 전용 설정을 확인하세요. 한 파일에는 한 종류의 작업만 지정할 수 있습니다.");
 
-        if (file.PreserveWorksets == null || file.PreserveWorksets.Count > 1 ||
-            file.PreserveWorksets.Any(name => name != "00_외장") ||
-            file.PreserveWorksets.Count > 0 && expected != RuleKind.ModelCleanup)
-            throw new InvalidOperationException("작업세트 유지 예외는 버전4에서 00_외장 하나만 지정할 수 있습니다.");
+        if (!ValidNames(file.PreserveWorksets) || expected != RuleKind.ModelCleanup &&
+            (file.PreserveWorksets.Count > 0 || file.CleanupWorksets != null))
+            throw new InvalidOperationException("버전4에서만 유지할 작업세트의 중복 없는 정확한 이름을 지정할 수 있습니다.");
+        if (file.CleanupWorksets is { } targets && !targets.HasValidNames())
+            throw new InvalidOperationException("건축·구조·매스의 작업세트 이름을 정확히 입력하세요.");
+        if (file.RoomReviewFields is { } fields && (expected != RuleKind.RoomReview ||
+            !ValidNames(fields) || fields.Any(field => !RoomReviewRules.Columns.Contains(field))))
+            throw new InvalidOperationException("룸 검토 항목은 버전12의 검토표에 있는 항목 중에서 중복 없이 선택하세요.");
 
         if (file.SampleOnly && expected is not (RuleKind.ParameterValues or RuleKind.KacProperties or RuleKind.ProjectInformation
             or RuleKind.ModelCleanup or RuleKind.PropertyDefinitions or RuleKind.LibraryCodeRename))
             throw new InvalidOperationException("이 전용 룰셋은 연습용으로 설정할 수 없습니다.");
     }
+
+    internal static bool ValidName(string? text) => !string.IsNullOrWhiteSpace(text) &&
+        text.Length <= 255 && text == text.Trim() && !text.Any(char.IsControl);
+
+    internal static bool ValidNames(IReadOnlyCollection<string>? names, StringComparer? comparer = null) =>
+        names is { Count: <= 200 } && names.All(ValidName) && names.Distinct(comparer ?? StringComparer.Ordinal).Count() == names.Count;
 
     private static void ValidateParameterRules(RuleSet file)
     {
@@ -223,7 +236,7 @@ public static class RulePlanner
             throw new InvalidOperationException("유형 정리와 다른 룰셋은 별도로 적용하세요. 기존 변경은 보존했습니다.");
         return kind switch
         {
-            RuleKind.ModelCleanup => CleanupPlanner.Plan(available, pending, file.PreserveWorksets),
+            RuleKind.ModelCleanup => CleanupPlanner.Plan(available, pending, file.PreserveWorksets, file.CleanupWorksets),
             RuleKind.TypeCodeFix => TypeCodePlanner.Plan(available, pending),
             RuleKind.LibraryCodeRename => LibraryCodeRenames.Plan(file.LibraryCodeRename!, available, pending),
             RuleKind.KacProperties => KacRulePlanner.Plan(file, available, pending, sample),

@@ -174,7 +174,7 @@ public partial class MainWindow
         var review = _additionalRules.SingleOrDefault(r => r.File.RoomReview);
         if (review != null)
         {
-            var path = RoomReviewWorkbook.Save(RoomReviewWorkbook.PathForRule(review.Path), snapshots, RoomSpaceAudit.Inspect(snapshots));
+            var (path, _) = SaveRoomReview(review.File, review.Path, snapshots);
             plan.Notes.Add($"룸 검토 미배치 룸 {snapshots.Sum(m => RoomReviewRules.UnplacedRooms(m).Count):N0}개 · 엑셀 첫 시트에서 확인\n룸 검토 엑셀 (조회 당시 값) · " + path);
         }
         PrepareKacBlankReports(plan);
@@ -308,13 +308,14 @@ public partial class MainWindow
         if (_models.Any(m => m.Snapshot?.RequiresRequery == true)) throw new InvalidOperationException("실패한 파일의 원인을 확인하고 다시 조회한 뒤 룰셋을 불러오세요.");
         if (_models.Count == 0 || _models.Any(m => m.Snapshot == null))
             throw new InvalidOperationException("모든 대상 파일을 먼저 읽어야 합니다. 실패하거나 중복된 파일은 ‘파일 관리’에서 제외하세요.");
-        QueryPlan.RequireCoverage(_models.Select(m => m.Snapshot!), file);
+        var snapshots = _models.Select(m => m.Snapshot!).ToList();
+        QueryPlan.RequireCoverage(snapshots, file);
         if (file.RebuildCentral)
         {
             if (!ReferenceEquals(file, _loadedRules) || _sample || _edits.Count > 0)
                 throw new InvalidOperationException("중앙 재생성 룰셋을 새로 선택하고 기존 변경 예정 없이 실제 파일을 조회하세요.");
-            foreach (var model in _models) CentralRebuildPlanner.Validate(model.Snapshot!);
-            CentralRebuildGrid.ItemsSource = _models.Select(m => m.Snapshot!).ToList();
+            foreach (var snapshot in snapshots) CentralRebuildPlanner.Validate(snapshot);
+            CentralRebuildGrid.ItemsSource = snapshots;
             CentralRebuildGrid.Visibility = Visibility.Visible;
             EditsGrid.Visibility = Visibility.Collapsed;
             RuleSummary.Text = $"중앙 재생성 검토 · {_models.Count:N0}개 파일\n" +
@@ -332,77 +333,52 @@ public partial class MainWindow
         if (file.TypePropertyReview is { } typeReview)
         {
             if (!ReferenceEquals(file, _loadedRules)) throw new InvalidOperationException("유형속성검토 룰셋을 다시 선택하세요.");
-            var snapshots = _models.Select(m => m.Snapshot!).ToList();
             var (path, issueCount) = TypePropertyReviewWorkbook.Save(_loadedRulePath, snapshots, typeReview);
             var settings = typeReview.Settings ?? new TypePropertyReviewSettings();
             var count = snapshots.Sum(m => m.TypePropertyReview!.Types.Count(t => settings.IncludeUnplaced || t.InstanceCount > 0));
-            RuleSummary.Text = $"유형속성검토 완료 · {snapshots.Count:N0}개 모델 · 유형 {count:N0}개 · 확인할 셀 {issueCount:N0}개\n" +
+            ShowRuleReport($"유형속성검토 완료 · {snapshots.Count:N0}개 모델 · 유형 {count:N0}개 · 확인할 셀 {issueCount:N0}개\n" +
                 (settings.ShowSummary ? $"첫 시트 ‘{settings.SummarySheetName}’에서 모델별 문제 셀 수를 확인하세요. " : "") +
-                "모델별 시트에 점검 사유가 표시됩니다.\n엑셀: " + path;
-            RuleSummaryPanel.Visibility = Visibility.Visible;
-            ReportBox.AppendText("\n" + RuleSummary.Text + "\n");
-            StatusText.Text = "유형속성검토 엑셀을 저장했습니다: " + path;
-            MainTabs.SelectedIndex = 2;
-            UpdatePending();
+                "모델별 시트에 점검 사유가 표시됩니다.\n엑셀: " + path, "유형속성검토", path);
             return;
         }
         if (file.RoomReview)
         {
             if (!ReferenceEquals(file, _loadedRules)) throw new InvalidOperationException("룸 검토 룰셋을 다시 선택하세요.");
-            var snapshots = _models.Select(m => m.Snapshot!).ToList();
-            var findings = RoomSpaceAudit.Inspect(snapshots);
-            var path = RoomReviewWorkbook.Save(RoomReviewWorkbook.PathForRule(_loadedRulePath), snapshots, findings);
-            var roomCount = snapshots.Sum(m => m.Owners.Concat(m.Rows)
-                .Where(r => r.Scope == "인스턴스" && r.CategoryKey == RoomUsePlanner.RoomCategory)
-                .Select(r => r.OwnerId).Distinct().Count());
-            RuleSummary.Text = $"읽기 전용 룸 검토 완료 · {_models.Count:N0}개 모델 · ROOM {roomCount:N0}개 · 확인할 셀 {findings.Count:N0}건\n" +
+            var (path, issueCount) = SaveRoomReview(file, _loadedRulePath, snapshots);
+            var roomCount = snapshots.Sum(m => RoomReviewRules.Rooms(m).Count());
+            ShowRuleReport($"읽기 전용 룸 검토 완료 · {_models.Count:N0}개 모델 · ROOM {roomCount:N0}개 · 확인할 셀 {issueCount:N0}건\n" +
                 $"미배치 룸 {snapshots.Sum(m => RoomReviewRules.UnplacedRooms(m).Count):N0}개 · 엑셀 첫 시트에서 요소 ID·번호·이름과 삭제 요망 안내를 확인하세요.\n" +
                 "모델별 시트에 ROOM마다 한 행씩 20열로 기록했습니다. 모델명은 첫 행에만 표시하고, 확인이 필요한 셀은 색으로 강조합니다.\n" +
-                "이 룰셋은 용도 및 다른 매개변수를 수정하거나 RVT를 저장·동기화하지 않습니다. 엑셀: " + path;
-            RuleSummaryPanel.Visibility = Visibility.Visible;
-            ReportBox.AppendText("\n" + RuleSummary.Text + "\n");
-            StatusText.Text = "룸 검토 엑셀을 저장했습니다: " + path;
-            MainTabs.SelectedIndex = 2;
-            UpdatePending();
+                "이 룰셋은 용도 및 다른 매개변수를 수정하거나 RVT를 저장·동기화하지 않습니다. 엑셀: " + path, "룸 검토", path);
             return;
         }
         if (file.ProjectBasePointAudit)
         {
             if (!ReferenceEquals(file, _loadedRules)) throw new InvalidOperationException("선택한 프로젝트 기준점 점검 룰셋을 다시 불러오세요.");
-            var path = ProjectBasePointWorkbook.Save(ProjectBasePointWorkbook.PathForRule(_loadedRulePath), _models.Select(m => m.Snapshot!));
-            var failed = _models.Count(m => m.Snapshot!.ProjectBasePointAudit is { } audit &&
+            var path = ProjectBasePointWorkbook.Save(ProjectBasePointWorkbook.PathForRule(_loadedRulePath), snapshots);
+            var failed = snapshots.Count(m => m.ProjectBasePointAudit is { } audit &&
                 (audit.Status != "확인" || audit.SurveyStatus != "확인"));
-            RuleSummary.Text = $"읽기 전용 프로젝트·측량 기준점 점검 완료 · {_models.Count:N0}개 모델 · 확인 필요 {failed:N0}개\n" +
-                "첫 시트에는 프로젝트 기준점 좌표·진북각도, 둘째 시트에는 측량 기준점 좌표를 기록했습니다. 좌표는 정수 mm, 각도는 소수 둘째 자리 도 단위입니다. RVT는 변경하지 않았습니다.\n엑셀 파일: " + path;
-            RuleSummaryPanel.Visibility = Visibility.Visible;
-            ReportBox.AppendText("\n" + RuleSummary.Text + "\n");
-            StatusText.Text = "프로젝트·측량 기준점 점검 엑셀을 저장했습니다: " + path;
-            MainTabs.SelectedIndex = 2;
-            UpdatePending();
+            ShowRuleReport($"읽기 전용 프로젝트·측량 기준점 점검 완료 · {_models.Count:N0}개 모델 · 확인 필요 {failed:N0}개\n" +
+                "첫 시트에는 프로젝트 기준점 좌표·진북각도, 둘째 시트에는 측량 기준점 좌표를 기록했습니다. 좌표는 정수 mm, 각도는 소수 둘째 자리 도 단위입니다. RVT는 변경하지 않았습니다.\n엑셀 파일: " + path, "프로젝트·측량 기준점 점검", path);
             return;
         }
         if (file.MaterialAudit)
         {
             if (!ReferenceEquals(file, _loadedRules)) throw new InvalidOperationException("선택한 재료 점검 룰셋을 다시 불러오세요.");
-            var findings = _models.SelectMany(m => m.Snapshot!.MaterialAuditItems!).ToList();
+            var findings = snapshots.SelectMany(m => m.MaterialAuditItems!).ToList();
             var path = MaterialAuditWorkbook.Save(MaterialAuditWorkbook.PathForRule(_loadedRulePath ?? ""), findings);
-            RuleSummary.Text = $"읽기 전용 재료 점검 완료 · {_models.Count:N0}개 모델 · {findings.Count:N0}개 확인 항목\n" +
+            ShowRuleReport($"읽기 전용 재료 점검 완료 · {_models.Count:N0}개 모델 · {findings.Count:N0}개 확인 항목\n" +
                 $"인스턴스 재료 매개변수 {findings.Count(x => x.Issue == "인스턴스 재료 매개변수"):N0}건 · KAC- 이외 재료 {findings.Count(x => x.Issue == "KAC- 이외 재료"):N0}건 · 확인 필요 {findings.Count(x => x.Issue == "재료 확인 필요"):N0}건\n" +
-                "실제 배치된 유형만 묶었으며 배치 요소 수와 예시 ID를 함께 기록했습니다. RVT는 변경하지 않았습니다.\n엑셀 파일: " + path;
-            RuleSummaryPanel.Visibility = Visibility.Visible;
-            ReportBox.AppendText("\n" + RuleSummary.Text + "\n");
-            StatusText.Text = "재료 점검 엑셀을 저장했습니다: " + path;
-            MainTabs.SelectedIndex = 2;
-            UpdatePending();
+                "실제 배치된 유형만 묶었으며 배치 요소 수와 예시 ID를 함께 기록했습니다. RVT는 변경하지 않았습니다.\n엑셀 파일: " + path, "재료 점검", path);
             return;
         }
         if (file.RoomUse != null && !ReferenceEquals(file, _loadedRules))
             throw new InvalidOperationException("선택한 용도구분 룰셋을 다시 불러오세요.");
-        var available = _models.SelectMany(m => m.Snapshot!.Owners.Concat(m.Snapshot.Rows));
+        var available = snapshots.SelectMany(m => m.Owners.Concat(m.Rows));
         // 속성규격(버전5)은 값이 아니라 모델별 매개변수 정의 목록으로 평가한다.
         var definitionReview = file.GetKind() == RuleKind.PropertyDefinitions;
-        RulePlan plan = definitionReview ? SpecRulePlanner.Plan(file, _models.Select(m => m.Snapshot!), _edits.Values) : RulePlanner.Plan(file, available, _edits.Values, _sample);
-        AddRoomFinishMissingReport(plan, file, _loadedRulePath, _models.Select(m => m.Snapshot!));
+        RulePlan plan = definitionReview ? SpecRulePlanner.Plan(file, snapshots, _edits.Values) : RulePlanner.Plan(file, available, _edits.Values, _sample);
+        AddRoomFinishMissingReport(plan, file, _loadedRulePath, snapshots);
         string? guardhouseReport = null;
         if (file.GuardhouseRooms)
         {
@@ -433,6 +409,23 @@ public partial class MainWindow
         StatusText.Text = $"룰셋으로 {plan.Edits.Count:N0}개 변경을 준비했습니다. 기존 값과 바뀔 값을 확인하세요. 아직 저장하지 않았습니다.";
     }
     // 속성규격 검사 결과를 엑셀에서 열 수 있는 CSV로 남긴다. 모델은 바꾸지 않는다.
+    private static (string Path, int Issues) SaveRoomReview(RuleSet file, string? source, IReadOnlyList<ModelSnapshot> snapshots)
+    {
+        var fields = file.RoomReviewFields;
+        var findings = RoomSpaceAudit.Inspect(snapshots, fields);
+        return (RoomReviewWorkbook.Save(RoomReviewWorkbook.PathForRule(source), snapshots, findings, fields), findings.Count);
+    }
+
+    private void ShowRuleReport(string summary, string report, string path)
+    {
+        RuleSummary.Text = summary;
+        RuleSummaryPanel.Visibility = Visibility.Visible;
+        ReportBox.AppendText("\n" + summary + "\n");
+        StatusText.Text = report + " 엑셀을 저장했습니다: " + path;
+        MainTabs.SelectedIndex = 2;
+        UpdatePending();
+    }
+
     private void SaveSpecReport(RuleSet file, RulePlan plan)
     {
         try

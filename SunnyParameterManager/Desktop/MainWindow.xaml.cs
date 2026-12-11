@@ -574,7 +574,8 @@ public partial class MainWindow : Window
         RuleKind.RoomUse => "Room 실명 기준 용도 판정·변경",
         RuleKind.PropertyDefinitions => $"{(file.Spec!.RemoveOnly ? "정확한 이름 삭제 전용" : "매개변수 정의 검사")} ({SpecRulePlanner.EntryCount(file.Spec):N0}개)",
         RuleKind.TypeCodeFix => "세 자리 유형 코드 점검·이름 보정·엑셀 목록",
-        RuleKind.ModelCleanup => "유형명·총 두께·작업세트·ID 데이터·룸 경계·IFC" + (file.PreserveWorksets.Count > 0 ? " · 00_외장 유지" : ""),
+        RuleKind.ModelCleanup => "유형명·총 두께·작업세트·ID 데이터·룸 경계·IFC" +
+            (file.PreserveWorksets.Count > 0 ? $" · {string.Join(", ", file.PreserveWorksets)} 유지" : ""),
         _ => string.Join(", ", _selectedRuleQuery!.Names)
     };
 

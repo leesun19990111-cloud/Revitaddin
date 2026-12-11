@@ -11,10 +11,7 @@ public static class RoomReviewWorkbook
 {
     public const string ReportFileName = "룸_검토_점검결과.xlsx";
     public const string UnplacedSheetName = "미배치 룸 점검";
-    public static readonly string[] Headers =
-    ["모델명", "용도", "지상지하", "층", "설명", "번호", "실번호", "기존실번호", "이름", "실명",
-        "자산번호", "LOD", "공간분류코드", "구역", "실ID", "실내재료마감-걸레받이",
-        "실내재료마감-바닥", "실내재료마감-벽", "실내재료마감-천장", "작성기준"];
+    public static readonly string[] Headers = RoomReviewRules.Columns.Select(field => field == "기존 실번호" ? "기존실번호" : field).ToArray();
 
     public static string PathForRule(string? rulePath)
     {
@@ -23,7 +20,8 @@ public static class RoomReviewWorkbook
         return Path.Combine(Path.GetDirectoryName(Path.GetFullPath(rulePath))!, ReportFileName);
     }
 
-    public static string Save(string path, IEnumerable<ModelSnapshot> models, IEnumerable<RoomSpaceFinding> findings)
+    public static string Save(string path, IEnumerable<ModelSnapshot> models, IEnumerable<RoomSpaceFinding> findings,
+        IReadOnlyCollection<string>? checkedFields = null)
     {
         var modelList = models.ToList();
         if (modelList.Count == 0) throw new InvalidOperationException("공간정보를 점검할 모델이 없습니다.");
@@ -36,45 +34,13 @@ public static class RoomReviewWorkbook
             for (var i = 0; i < modelList.Count; i++)
             {
                 var model = modelList[i];
-                WriteSheet(zip, i + 2, model, findingList.Where(f => string.Equals(f.ModelPath, model.Path, StringComparison.OrdinalIgnoreCase)));
+                WriteSheet(zip, i + 2, model, findingList.Where(f => string.Equals(f.ModelPath, model.Path, StringComparison.OrdinalIgnoreCase)), checkedFields);
             }
         });
     }
 
-    internal static string SaveStyled(string path, IReadOnlyList<string> names, Action<ZipArchive> writeSheets)
-    {
-        var fullPath = Path.GetFullPath(path);
-        Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
-        var temporary = fullPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            using (var file = File.Create(temporary))
-            using (var zip = new ZipArchive(file, ZipArchiveMode.Create))
-            {
-                var contentTypes = new StringBuilder("<?xml version=\"1.0\" encoding=\"utf-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>");
-                var workbook = new StringBuilder("<?xml version=\"1.0\" encoding=\"utf-8\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets>");
-                var relationships = new StringBuilder("<?xml version=\"1.0\" encoding=\"utf-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
-                for (var i = 0; i < names.Count; i++)
-                {
-                    var number = i + 1;
-                    contentTypes.Append($"<Override PartName=\"/xl/worksheets/sheet{number}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>");
-                    workbook.Append($"<sheet name=\"{SecurityElement.Escape(names[i])}\" sheetId=\"{number}\" r:id=\"rId{number}\"/>");
-                    relationships.Append($"<Relationship Id=\"rId{number}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet{number}.xml\"/>");
-                }
-                writeSheets(zip);
-                contentTypes.Append("<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>");
-                relationships.Append($"<Relationship Id=\"rId{names.Count + 1}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>");
-                contentTypes.Append("</Types>"); workbook.Append("</sheets></workbook>"); relationships.Append("</Relationships>");
-                Write(zip, "[Content_Types].xml", contentTypes.ToString());
-                Write(zip, "_rels/.rels", "<?xml version=\"1.0\" encoding=\"utf-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>");
-                Write(zip, "xl/workbook.xml", workbook.ToString());
-                Write(zip, "xl/_rels/workbook.xml.rels", relationships.ToString());
-                Write(zip, "xl/styles.xml", Styles);
-            }
-            return WorkbookOutput.Publish(temporary, fullPath);
-        }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
-    }
+    internal static string SaveStyled(string path, IReadOnlyList<string> names, Action<ZipArchive> writeSheets) =>
+        WorkbookOutput.Save(path, names, writeSheets, Styles);
 
     internal static List<string> SheetNames(IReadOnlyList<ModelSnapshot> models, string? reservedName = null, params string[] otherReservedNames)
     {
@@ -131,28 +97,24 @@ public static class RoomReviewWorkbook
         writer.Write($"</sheetData><autoFilter ref=\"A{detailHeader}:F{row}\"/><mergeCells count=\"2\"><mergeCell ref=\"A1:F1\"/><mergeCell ref=\"A2:F2\"/></mergeCells></worksheet>");
     }
 
-    private static void WriteSheet(ZipArchive zip, int sheetNumber, ModelSnapshot model, IEnumerable<RoomSpaceFinding> findings)
+    private static void WriteSheet(ZipArchive zip, int sheetNumber, ModelSnapshot model,
+        IEnumerable<RoomSpaceFinding> findings, IReadOnlyCollection<string>? checkedFields)
     {
         var problems = findings.Select(f => (f.ElementId, f.Field)).ToHashSet();
-        var rooms = model.Owners.Concat(model.Rows)
-            .Where(r => r.Scope == "인스턴스" && r.CategoryKey == RoomUsePlanner.RoomCategory)
-            .GroupBy(r => r.OwnerId, StringComparer.Ordinal)
+        var rooms = RoomReviewRules.Rooms(model)
             .Select(g => g.ToList())
             .OrderBy(r => SortValue(r, "번호"), StringComparer.Ordinal)
             .ThenBy(r => SortValue(r, "실번호"), StringComparer.Ordinal)
             .ThenBy(r => r[0].OwnerId, StringComparer.Ordinal);
         using var stream = zip.CreateEntry($"xl/worksheets/sheet{sheetNumber}.xml", CompressionLevel.Optimal).Open();
         using var writer = new StreamWriter(stream, new UTF8Encoding(false));
-        writer.Write("<?xml version=\"1.0\" encoding=\"utf-8\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews><cols>");
-        foreach (var (width, index) in new[] { 38, 14, 16, 11, 30, 16, 16, 19, 30, 30, 18, 12, 22, 18, 18, 28, 28, 28, 28, 18 }.Select((width, index) => (width, index)))
-            writer.Write($"<col min=\"{index + 1}\" max=\"{index + 1}\" width=\"{width}\" customWidth=\"1\"/>");
-        writer.Write("</cols><sheetData>");
+        WorkbookOutput.StartSheet(writer, new[] { 38, 14, 16, 11, 30, 16, 16, 19, 30, 30, 18, 12, 22, 18, 18, 28, 28, 28, 28, 18 });
         Row(writer, 1, Headers, null, true);
         var number = 1;
         foreach (var rows in rooms)
         {
             var identity = rows.FirstOrDefault(r => r.Name.Length == 0) ?? rows[0];
-            var elementId = rows.Select(r => r.ElementId).FirstOrDefault(s => !string.IsNullOrWhiteSpace(s)) ?? rows[0].OwnerId;
+            var elementId = RoomReviewRules.ElementId(rows, rows[0].OwnerId);
             var values = new string[Headers.Length];
             values[0] = number == 1 ? model.Title : "";
             values[8] = identity.ElementName.Trim();
@@ -160,17 +122,18 @@ public static class RoomReviewWorkbook
             var missingRequired = new bool[Headers.Length];
             for (var i = 0; i < Headers.Length; i++)
             {
-                var field = i == 7 ? "기존 실번호" : Headers[i];
+                var field = RoomReviewRules.Columns[i];
                 styles[i] = problems.Contains((elementId, field));
                 if (i is 0 or 8) continue;
                 var matches = rows.Where(r => r.Name == field).ToList();
                 values[i] = matches.Count switch
                 {
                     0 => "",
-                    1 => Value(matches[0]),
+                    1 => RoomReviewRules.Value(matches[0]),
                     _ => "동명 매개변수 확인 필요"
                 };
-                missingRequired[i] = RoomReviewRules.RequiredFields.Contains(field) && string.IsNullOrWhiteSpace(values[i]);
+                missingRequired[i] = (checkedFields == null || checkedFields.Contains(field)) &&
+                    RoomReviewRules.RequiredFields.Contains(field) && string.IsNullOrWhiteSpace(values[i]);
             }
             Row(writer, ++number, values, styles, missingRequired: missingRequired);
         }
@@ -180,12 +143,9 @@ public static class RoomReviewWorkbook
     private static string SortValue(IReadOnlyList<ParameterRow> rows, string field)
     {
         var matches = rows.Where(r => r.Name == field).Take(2).ToList();
-        var value = matches.Count == 1 ? Value(matches[0]) : "";
+        var value = matches.Count == 1 ? RoomReviewRules.Value(matches[0]) : "";
         return value.Length == 0 ? "\uFFFF" : value;
     }
-
-    private static string Value(ParameterRow row) => row.HasValue
-        ? (row.Display.Length > 0 ? row.Display : row.Raw).Trim() : "";
 
     internal static string ColumnName(int index)
     {
@@ -238,10 +198,4 @@ public static class RoomReviewWorkbook
         </styleSheet>
         """;
 
-    private static void Write(ZipArchive zip, string name, string contents)
-    {
-        using var stream = zip.CreateEntry(name, CompressionLevel.Optimal).Open();
-        using var writer = new StreamWriter(stream, new UTF8Encoding(false));
-        writer.Write(contents);
-    }
 }

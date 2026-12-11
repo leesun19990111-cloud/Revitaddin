@@ -39,6 +39,11 @@ internal static class ValueAuditTests
         check(QueryPlan.FromRules(rule).ValueAudit == settings && QueryPlan.FromRules(rule).Names.Count == 0,
             "ND 검토는 기존 매개변수 스냅샷을 만들지 않는 전용 조회");
         reject(() => RulePlanner.Parse(json.Replace("\"Version\":15", "\"Version\":14")), "다른 버전의 ND 검토 요청 거부");
+        var custom = RulePlanner.Parse("""{"Version":15,"Name":"지정 검토","ValueAudit":{"RoomFields":["비고"],"ModelFields":[]}}""");
+        check(QueryPlan.FromRules(custom).ValueAudit!.RoomFields!.SequenceEqual(["비고"]) &&
+            NdAuditFields.FieldsFor(NdAuditScope.ModelTypes, custom.ValueAudit).Count == 0, "ND 검토의 조회 요청이 모델별 선택 목록을 보존");
+        reject(() => RulePlanner.Parse("""{"Version":15,"Name":"중복","ValueAudit":{"ModelFields":["ABC","abc"]}}"""), "ND 검토는 대소문자만 다른 중복 항목 거부");
+        reject(() => RulePlanner.Parse("""{"Version":15,"Name":"다른 검색","ValueAudit":{"SearchText":"ABC","RoomFields":["비고"]}}"""), "ND 전용 범위의 오사용 거부");
         reject(() => RulePlanner.Parse(json.Replace("\"ValueAudit\":", "\"Cleanup\":true,\"ValueAudit\":")), "ND 검토와 쓰기 룰셋 혼합 금지");
         reject(() => RulePlanner.Plan(rule, [], [], false), "ND 검토에서 편집 계획 실행 금지");
         reject(() => new QueryPlan { ValueAudit = settings, Names = ["실명"] }.Validate(), "ND 요청과 일반 매개변수 조회 혼합 금지");

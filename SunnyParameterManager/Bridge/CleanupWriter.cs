@@ -17,7 +17,7 @@ internal static class CleanupWriter
         if (edits.Any(e => !e.KacCleanup || e.Mode != "입력" || e.MaterialSource != null)) throw new InvalidOperationException("유형 정리와 다른 종류의 변경을 섞어 적용할 수 없습니다.");
         var reader = new ParameterReader(doc, model);
         model.Rows = reader.ReadAll(QueryPlan.FromRules(rules)); model.ConnectCatalogs();
-        var fresh = CleanupPlanner.Plan(model.Owners.Concat(model.Rows), [], rules.PreserveWorksets).Edits.ToDictionary(e => e.Original.Key);
+        var fresh = RulePlanner.Plan(rules, model.Owners.Concat(model.Rows), [], rules.SampleOnly).Edits.ToDictionary(e => e.Original.Key);
         var approvedNames = edits.Where(e => e.Original.ParameterKey == CleanupPlanner.NameKey).ToDictionary(e => e.Original.OwnerId, e => e.Value);
         var actions = new List<Write>();
         var finalNames = new Lazy<Dictionary<(long Category, string Name), int>>(() => new FilteredElementCollector(doc).WhereElementIsElementType().Cast<ElementType>()

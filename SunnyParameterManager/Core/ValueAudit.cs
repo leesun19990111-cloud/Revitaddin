@@ -10,6 +10,10 @@ public sealed class ValueAuditProfile
     public string SearchText { get; set; } = "ND";
     public bool IgnoreCase { get; set; } = true;
     public bool IncludeLinks { get; set; } = true;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? RoomFields { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? ModelFields { get; set; }
 
     [JsonIgnore]
     public bool UsesPlacedModelScope => string.Equals(SearchText, "ND", StringComparison.OrdinalIgnoreCase);
@@ -18,6 +22,9 @@ public sealed class ValueAuditProfile
     {
         if (string.IsNullOrWhiteSpace(SearchText) || SearchText.Length > 100 || SearchText.Any(char.IsControl))
             throw new InvalidOperationException("값 검토 검색어를 1~100자로 지정하세요.");
+        foreach (var fields in new[] { RoomFields, ModelFields })
+            if (fields != null && (!UsesPlacedModelScope || !RulePlanner.ValidNames(fields, StringComparer.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("ND 검토 항목은 SP 및 SA·A·S·EX별로 중복 없는 이름을 지정하세요.");
     }
 
     private StringComparison Comparison => IgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -75,12 +82,19 @@ public static class NdAuditFields
             ? NdAuditScope.Rooms : NdAuditScope.ModelTypes;
     }
 
-    public static string? Field(NdAuditScope scope, string name) => scope switch
+    public static string? Field(NdAuditScope scope, string name) => FieldsFor(scope, null).GetValueOrDefault(name);
+
+    public static IReadOnlyDictionary<string, string> FieldsFor(NdAuditScope scope, ValueAuditProfile? profile)
     {
-        NdAuditScope.Rooms => RoomFields.GetValueOrDefault(name),
-        NdAuditScope.ModelTypes => ModelFields.GetValueOrDefault(name),
-        _ => null
-    };
+        if (scope == NdAuditScope.Unsupported) return new Dictionary<string, string>();
+        var defaults = scope == NdAuditScope.Rooms ? RoomFields : ModelFields;
+        var selection = scope == NdAuditScope.Rooms ? profile?.RoomFields : profile?.ModelFields;
+        if (selection == null) return defaults;
+        var names = selection.Select(name => defaults.GetValueOrDefault(name, name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var configured = defaults.Where(pair => names.Contains(pair.Value)).ToDictionary(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in names) configured.TryAdd(name, name);
+        return configured;
+    }
 
     private static Dictionary<string, string> Aliases(string[] names, params (string Name, string Canonical)[] alternatives)
     {

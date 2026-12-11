@@ -21,6 +21,8 @@ internal static class RoomReviewTests
         reject(() => RulePlanner.Parse("{\"Version\":12,\"Name\":\"룸 검토\",\"Rules\":[],\"RoomReview\":true,\"MaterialAudit\":true}"),
             "룸 검토에 다른 변경 규칙 혼합 차단");
         reject(() => RulePlanner.Plan(rule, [], [], false), "룸 검토는 변경 계획 없음");
+        reject(() => RulePlanner.Parse("""{"Version":12,"Name":"오류","RoomReview":true,"RoomReviewFields":["없는 항목"]}"""),
+            "알 수 없는 룸 검토 열 거부");
         var query = QueryPlan.FromRules(rule);
         check(query.IncludeRoomUse && query.Scopes.SequenceEqual(["인스턴스"]) &&
             query.Names.SequenceEqual(RoomReviewRules.Fields) && !query.Names.Contains("계약번호") &&
@@ -136,6 +138,18 @@ internal static class RoomReviewTests
             var sheet = XDocument.Load(zip.GetEntry("xl/worksheets/sheet2.xml")!.Open());
             var rows = sheet.Descendants(ns + "row").Skip(1).Select(r => r.Elements(ns + "c").ToList())
                 .ToDictionary(cells => cells[8].Value);
+            var selected = RulePlanner.Parse("""{"Version":12,"Name":"층만 검토","RoomReview":true,"RoomReviewFields":["층"]}""").RoomReviewFields;
+            var filtered = RoomSpaceAudit.Inspect([model], selected);
+            var customPath = RoomReviewWorkbook.Save(path, [model], filtered, selected);
+            using (var customZip = ZipFile.OpenRead(customPath))
+            {
+                var customSheet = XDocument.Load(customZip.GetEntry("xl/worksheets/sheet2.xml")!.Open());
+                check(filtered.Count == 4 && filtered.All(f => f.Field == "층") &&
+                    customSheet.Descendants(ns + "c").Count(c => (string?)c.Attribute("s") == "5") == 4 &&
+                    customSheet.Descendants(ns + "row").First().Elements(ns + "c").Count() == 20,
+                    "룸 선택 검토에서 선택한 열만 강조하고 20열과 전체 룸 유지");
+            }
+            File.Delete(customPath);
             foreach (var (id, field) in cases)
             {
                 int column = Array.IndexOf(RoomReviewWorkbook.Headers, field);

@@ -1,5 +1,11 @@
 # 독립 매개변수 관리자
 
+## 리팩터링 브랜치 — 작업세트·검토 항목 설정
+
+- Version4의 선택 속성 `CleanupWorksets`에서 `Architecture`, `Structure`, `Mass`의 대상 이름을 바꿀 수 있다. `PreserveWorksets`는 현재 작업세트의 정확한 이름을 여러 개 받는다. 저장 직전에 동일 룰셋으로 변경 목록을 다시 계산하고 작업세트 GUID·이름·소유권을 확인한다.
+- Version12의 `RoomReviewFields`로 형식·누락·동명 여부를 검사해 강조할 기존 20열의 항목을 고른다. 모델별 20열, 번호 정렬과 미배치 시트는 유지한다.
+- Version15의 `ValueAudit.RoomFields`와 `ModelFields`는 SP 및 SA·A·S·EX의 ND 검토 필드를 각각 바꾼다. 실제 배치, 내장 ID, 노출된 문자 매개변수의 안전한 조회 경로를 유지한다. 세 기능 모두 생략하면 기존 룰셋과 동일하게 동작한다.
+
 ## 0.9.28 — 유형속성검토 카테고리 제외
 
 - Version14의 `TypePropertyReview.Settings.ExcludedCategories`는 Revit `BuiltInCategory` 식별자 목록이다. 조회에서 유형·인스턴스의 실제 카테고리 ID로 비교한다. 제외 목록이 달라지면 새 범위로 다시 조회한다.

@@ -62,11 +62,16 @@ internal static class ValueAuditPlacementTests
             space.Hits.Select(h => h.Field).ToHashSet().SetEquals(["이름", "점유", "기존 실번호", "계약번호", "실내재료마감-천장"]),
             "SP는 실제 배치 룸과 지정 필드의 독립 ND만 검사");
         check(Inspect("판정불가.rvt") is { OutOfScope: true, Hits.Count: 0 }, "파일 구분을 알 수 없으면 별도로 표시");
+        var configured = new ValueAuditProfile { RoomFields = ["비고", "기존실번호"], ModelFields = ["조치주체"] };
+        check(Inspect("모델-SP.rvt", configured).Hits.Select(h => h.Field).ToHashSet().SetEquals(["비고", "기존 실번호"]),
+            "SP의 사용자 지정 문자 필드와 기존 별칭만 검사");
+        check(Inspect("모델-SA.rvt", configured).Hits.Select(h => h.Field).SequenceEqual(["조치 주체"]),
+            "건축 모델의 지정 항목 검사에서 유형명·작업세트·기본 IFC 필드 제외");
 
-        ValueAuditSnapshot Inspect(string file)
+        ValueAuditSnapshot Inspect(string file, ValueAuditProfile? profile = null)
         {
             var result = new ValueAuditSnapshot();
-            NdAuditReader.Read(doc, file, new ValueAuditProfile(), result, (_, action) => action(), _ => { });
+            NdAuditReader.Read(doc, file, profile ?? new(), result, (_, action) => action(), _ => { });
             return result;
         }
     }

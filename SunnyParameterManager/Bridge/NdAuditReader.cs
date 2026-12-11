@@ -25,6 +25,13 @@ internal static class NdAuditReader
             return;
         }
 
+        var fields = NdAuditFields.FieldsFor(scope, profile);
+        var selected = fields.Values.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (selected.Count == 0)
+        {
+            result.CoverageNotes.Add("이 모델 구분에 지정된 ND 검토 항목이 없습니다.");
+            return;
+        }
         var textType = SpecTypeId.String.Text;
         var multilineType = SpecTypeId.String.MultilineText;
         var urlType = SpecTypeId.String.Url;
@@ -42,12 +49,12 @@ internal static class NdAuditReader
                     var context = doc.GetElement(room.LevelId)?.Name ?? "";
                     ReadFields(room, "룸", label, context, null, RoomKeys);
                 });
-            result.CoverageNotes.Add("SP · 모델에 배치된 룸에서 지정한 21개 매개변수 값만 검사했습니다.");
+            result.CoverageNotes.Add($"SP · 모델에 배치된 룸에서 지정한 {selected.Count}개 매개변수 값만 검사했습니다.");
             return;
         }
 
         step("실제 배치 요소와 작업세트의 지정 속성 조회");
-        var worksets = doc.IsWorkshared ? doc.GetWorksetTable() : null;
+        var worksets = selected.Contains("작업세트") && doc.IsWorkshared ? doc.GetWorksetTable() : null;
         var worksetNames = new Dictionary<WorksetId, string?>();
         var hitTypes = new List<(int Index, ElementId TypeId)>();
         var uses = ValueAuditPlacements.ReadTypes(doc, (instance, type) =>
@@ -92,10 +99,13 @@ internal static class NdAuditReader
             (BuiltInParameter Id, string Field)[] builtIns)
         {
             foreach (var (id, field) in builtIns)
+            {
+                if (!selected.Contains(field)) continue;
                 attempt("지정 기본 매개변수 읽기", () =>
                 {
                     if (owner.get_Parameter(id) is { } parameter) ReadParameter(parameter, field);
                 });
+            }
             // 표시되는 매개변수의 정의를 고른 후에만 값을 읽는다. 전체 집합의 StorageType은 읽지 않는다.
             foreach (var parameter in owner.GetOrderedParameters())
                 attempt("지정 매개변수 값 읽기", () =>
@@ -103,7 +113,7 @@ internal static class NdAuditReader
                     var id = parameter.Id.Value;
                     if (id is (long)BuiltInParameter.ELEM_PARTITION_PARAM or (long)BuiltInParameter.SYMBOL_NAME_PARAM or
                         (long)BuiltInParameter.ALL_MODEL_TYPE_NAME || builtIns.Any(p => (long)p.Id == id)) return;
-                    if (parameter.Definition is not { } definition || NdAuditFields.Field(scope, definition.Name) is not { } field)
+                    if (parameter.Definition is not { } definition || !fields.TryGetValue(definition.Name, out var field))
                         return;
                     if (kind == "프로젝트 정보" && field is "유형명" or "개수" or "작업세트" or "다음으로 IFC로 내보내기") return;
                     ReadParameter(parameter, field);
@@ -124,7 +134,7 @@ internal static class NdAuditReader
 
         void Add(Element owner, string kind, string label, string context, int? count, string key, string field, string? value)
         {
-            if (value == null || !profile.Matches(value)) return;
+            if (value == null || !selected.Contains(field) || !profile.Matches(value)) return;
             var id = owner.Id.Value.ToString(CultureInfo.InvariantCulture);
             result.Hits.Add(new("element:" + id, kind, owner.Category?.Name ?? kind, label, id,
                 key, field, value, profile.MatchKind(value), context) { PlacementCount = count });
