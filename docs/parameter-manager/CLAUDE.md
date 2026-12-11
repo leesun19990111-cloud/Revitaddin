@@ -1,5 +1,9 @@
 # 독립 매개변수 관리자
 
+## 0.9.25 — KAC 상위 분류 기준
+
+- Version2에서 `UseParentClassification`을 켜면 KBIMS와 조달청 공사코드를 각자 정확 코드, 십·백·천·0000 상위 분류 순으로 조회한다. `UseNearestClassification`을 같이 켜면 상위 근거가 없을 때에만 같은 접두어의 값이 있는 최근접 행을 선택한다. `MissingClassificationValue`가 ND이면 전혀 기준이 없는 항목에 ND와 검토 사유를 남긴다.
+
 ## 0.9.24 — KAC 항목별 공란 보완
 
 - Version2의 `Kac.FillMissingFields`에서 공란만 채울 대상 속성을 지정한다. `SelectedFields`로 정한 대상만 지정할 수 있다. 공란 판정과 기존 변경 충돌 처리는 전체 공란 보완과 같다. 나머지 항목 및 프로젝트 정보의 건축물번호는 기존 판정을 유지한다.

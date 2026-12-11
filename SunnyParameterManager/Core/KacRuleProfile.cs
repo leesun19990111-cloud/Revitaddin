@@ -13,6 +13,8 @@ public sealed class KacRuleProfile
     public List<KacClassification> Classification { get; set; } = [];
     // 원본에 없는 코드에만 같은 접두어에서 두 코드가 모두 있는 가장 가까운 행을 사용한다.
     public bool UseNearestClassification { get; set; }
+    public bool UseParentClassification { get; set; }
+    public string MissingClassificationValue { get; set; } = "";
     public List<KacIfcMapping> Ifc { get; set; } = [];
     public List<string> Sources { get; set; } = [];
     // 명시한 항목만 실제 소속 유형 기준으로 배치 요소에도 입력한다. 기본은 기존 유형 전용.
@@ -83,6 +85,9 @@ public static class KacRulePlanner
         if (p.FillMissingFields == null || p.FillMissingFields.Distinct(StringComparer.Ordinal).Count() != p.FillMissingFields.Count ||
             p.FillMissingFields.Any(name => !fields.Contains(name)))
             throw new InvalidOperationException("공란만 채울 항목은 KAC 룰셋에서 선택한 매개변수 중 중복 없이 지정하세요.");
+        if (p.MissingClassificationValue is not ("" or "ND") ||
+            !p.UseParentClassification && p.MissingClassificationValue != "")
+            throw new InvalidOperationException("분류표 기준을 확인할 수 없을 때의 ND 입력은 상위 분류 조회를 켠 룰셋에서 지정하세요.");
         if ((!p.BuildingNumberFromFileName || fields.Contains("KBIMS-부위코드") || fields.Contains("조달청표준공사코드")) && p.Classification.Count == 0 ||
             (!p.BuildingNumberFromFileName || fields.Contains(Fields[0])) && p.Ifc.Count == 0 ||
             p.BuildingNumberFromFileName && (p.Buildings.Count != 0 || p.MissingBuildingNumberValue.Length != 0))
@@ -205,10 +210,10 @@ public static class KacRulePlanner
         if (profile.ReportUnfilled) plan.KacBlankReports.Add(profile, []);
         var classifications = profile.Classification.ToDictionary(x => x.Code, StringComparer.Ordinal);
         var classificationByPrefix = profile.UseNearestClassification
-            ? profile.Classification.Where(r => !string.IsNullOrWhiteSpace(r.Kbims) && !string.IsNullOrWhiteSpace(r.Procurement))
-                .ToLookup(r => r.Code[..2], StringComparer.Ordinal)
+            ? profile.Classification.ToLookup(r => r.Code[..2], StringComparer.Ordinal)
             : null;
         var nearestByCode = new Dictionary<string, KacClassification?>(StringComparer.Ordinal);
+        var inheritedByField = new Dictionary<(string Code, string Field), (string? Value, string Basis)>();
 
         static int CodeNumber(string code) => int.Parse(code.AsSpan(2), System.Globalization.CultureInfo.InvariantCulture);
 
@@ -219,13 +224,50 @@ public static class KacRulePlanner
             if (nearestByCode.TryGetValue(code, out var cached)) return cached;
             var number = CodeNumber(code);
             // 숫자 차이가 같다면 작은 코드가 먼저다. 두 값은 같은 기준 유형에서 찾는다.
-            var nearest = classificationByPrefix[code[..2]].MinBy(r =>
+            var nearest = classificationByPrefix[code[..2]]
+                .Where(r => !string.IsNullOrWhiteSpace(r.Kbims) && !string.IsNullOrWhiteSpace(r.Procurement)).MinBy(r =>
             {
                 var candidate = CodeNumber(r.Code);
                 return (Math.Abs(candidate - number), candidate);
             });
             nearestByCode.Add(code, nearest);
             return nearest;
+        }
+        (string? Value, string Basis) ResolveInherited(string code, string field,
+            Func<KacClassification, string> value, Func<KacClassification, string> sourceCell)
+        {
+            var key = (code, field);
+            if (inheritedByField.TryGetValue(key, out var saved)) return saved;
+            return inheritedByField[key] = Find();
+
+            (string? Value, string Basis) Find()
+            {
+                var prefix = code[..2];
+                var number = CodeNumber(code);
+                string previous = "";
+                // 끝 자리부터 하나씩 0으로 내려, 상위 분류를 가까운 순서로 확인한다.
+                for (int unit = 1; unit <= 10000; unit *= 10)
+                {
+                    var candidate = prefix + (number / unit * unit).ToString("D4", System.Globalization.CultureInfo.InvariantCulture);
+                    if (candidate == previous) continue;
+                    previous = candidate;
+                    if (classifications.TryGetValue(candidate, out var row) && !string.IsNullOrWhiteSpace(value(row)))
+                        return (value(row), Source(row, "상위 분류"));
+                }
+                var nearest = classificationByPrefix?[prefix].Where(r => !string.IsNullOrWhiteSpace(value(r)))
+                    .MinBy(r => (Math.Abs(CodeNumber(r.Code) - number), CodeNumber(r.Code)));
+                if (nearest != null) return (value(nearest), Source(nearest, "같은 분류 최근접"));
+                var reason = $"분류표의 {code}와 상위 분류에서 {field} 기준값을 확인할 수 없습니다.";
+                return profile.MissingClassificationValue.Length > 0
+                    ? (profile.MissingClassificationValue, reason + " ND로 입력")
+                    : (null, reason);
+            }
+
+            string Source(KacClassification row, string relationship)
+            {
+                var cell = string.IsNullOrWhiteSpace(sourceCell(row)) ? $"분류표 {row.Code} · {field}" : sourceCell(row);
+                return row.Code == code ? cell : $"{code} → {relationship} {row.Code} · {cell}";
+            }
         }
         var ifcs = profile.Ifc.OrderByDescending(x => x.Prefix.Length).ToList();
         var pendingByKey = pending.ToDictionary(e => e.Original.Key);
@@ -328,7 +370,7 @@ public static class KacRulePlanner
             var ifc = ifcs.FirstOrDefault(x => code.StartsWith(x.Prefix, StringComparison.Ordinal));
             Assign("다음으로 IFC로 내보내기", ifc?.Value, ifc?.Source ?? "IFC 매핑 없음");
             Assign("제작정보", profile.ManufacturerInfo, "고정값");
-            var classification = ResolveClassification(code);
+            var classification = profile.UseParentClassification ? null : ResolveClassification(code);
             string ClassificationBasis(string field, string? value, string? sourceCell)
             {
                 if (classification == null)
@@ -339,8 +381,24 @@ public static class KacRulePlanner
                 var cell = string.IsNullOrWhiteSpace(sourceCell) ? $"분류표 {classification.Code} · {field}" : sourceCell;
                 return classification.Code == code ? cell : $"미등록 {code} → 최근접 {classification.Code} · {cell}";
             }
-            Assign("KBIMS-부위코드", classification?.Kbims, ClassificationBasis("KBIMS", classification?.Kbims, classification?.KbimsSource));
-            Assign("조달청표준공사코드", classification?.Procurement, ClassificationBasis("조달청", classification?.Procurement, classification?.ProcurementSource));
+            void AssignClassification(string name, string legacyLabel,
+                Func<KacClassification, string> value, Func<KacClassification, string> cell)
+            {
+                if (!changed.ContainsKey(name) || instance && !profile.InstanceFields.Contains(name)) return;
+                if (profile.UseParentClassification)
+                {
+                    var resolved = ResolveInherited(code, name, value, cell);
+                    var count = changed[name];
+                    Assign(name, resolved.Value, resolved.Basis);
+                    if (resolved.Value == "ND" && changed[name] > count)
+                        notes.Add($"{label} / {name}: 확인 필요 — {resolved.Basis}");
+                    return;
+                }
+                var actual = classification == null ? null : value(classification);
+                Assign(name, actual, ClassificationBasis(legacyLabel, actual, classification == null ? null : cell(classification)));
+            }
+            AssignClassification("KBIMS-부위코드", "KBIMS", static row => row.Kbims, static row => row.KbimsSource);
+            AssignClassification("조달청표준공사코드", "조달청", static row => row.Procurement, static row => row.ProcurementSource);
             var material = source.OuterMaterial;
             var materialOk = material != null && material.Reason.Length == 0 && material.Fingerprint.Length > 0;
             var fallback = profile.UnresolvedMaterialValue == "ND" && CanUseMaterialFallback(material);

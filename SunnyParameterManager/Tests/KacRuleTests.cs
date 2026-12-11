@@ -119,6 +119,40 @@ internal static class KacRuleTests
         check(Plan(selectiveRows, selectiveRule).Edits.All(edit => edit.Field != procurementField), "기준표에 없는 유형은 공사코드 추측 금지");
         selective.Kac.FillMissingFields = ["재료명"];
         reject(() => RulePlanner.Parse(JsonSerializer.Serialize(selective)), "선택하지 않은 매개변수의 공란 전용 조건 거부");
+        var hierarchy = File();
+        hierarchy.Kac!.SelectedFields = ["KBIMS-부위코드", procurementField];
+        hierarchy.Kac.FillMissingFields = [.. hierarchy.Kac.SelectedFields];
+        hierarchy.Kac.UseParentClassification = true;
+        hierarchy.Kac.UseNearestClassification = true;
+        hierarchy.Kac.MissingClassificationValue = "ND";
+        hierarchy.Kac.Classification = [
+            new() { Code = "WA8820", Kbims = "E24" },
+            new() { Code = "WA8800", Procurement = "AOL" },
+            new() { Code = "WA8000", Kbims = "E2", Procurement = "AOD" },
+            new() { Code = "WA8821", Kbims = "E243", Procurement = "AOE140" },
+            new() { Code = "RF8000", Kbims = "E26", Procurement = "AOD" },
+            new() { Code = "AN0000" }
+        ];
+        RulePlan Inherited(string type)
+        {
+            var pendingRows = Rows(type);
+            foreach (var pendingRow in pendingRows) pendingRow.Raw = pendingRow.Display = "";
+            return Plan(pendingRows, hierarchy);
+        }
+        var parentPlan = Inherited("KAC-A-WA8825_벽");
+        check(parentPlan.Edits.Single(edit => edit.Field == "KBIMS-부위코드").Reason.Contains("상위 분류 WA8820") &&
+            parentPlan.Edits.Single(edit => edit.Field == procurementField).Reason.Contains("상위 분류 WA8800"),
+            "정확 코드 미등록 시 십·백 단위로 두 기준을 독립 검색");
+        check(Inherited("KAC-A-WA8820_벽").Edits.Single(edit => edit.Field == "KBIMS-부위코드").Value == "E24" &&
+            Inherited("KAC-A-RF8820_지붕").Edits.All(edit => edit.Reason.Contains("상위 분류 RF8000")),
+            "정확 값 우선, 8820 → 8800 → 8000 순서");
+        check(Inherited("KAC-A-WA8880_벽").Edits.Single(edit => edit.Field == "KBIMS-부위코드").Value == "E2" &&
+            Inherited("KAC-A-RF1234_지붕").Edits.All(edit => edit.Reason.Contains("같은 분류 최근접 RF8000")),
+            "가까운 이웃보다 상위 분류를 우선하며 최후에 같은 분류 내 최근접 검색");
+        var unknownClassification = Inherited("KAC-A-AN0000_기준 없음");
+        check(unknownClassification.Edits.Count == 2 && unknownClassification.Edits.All(edit => edit.Value == "ND") &&
+            unknownClassification.Notes.Count(note => note.Contains("기준값을 확인할 수 없습니다.")) == 2,
+            "분류 전체에 기준값이 없으면 ND로 제안하고 항목별 근거 기록");
         ParameterRow NameRow(string id, string raw, string key, string group) => new()
         {
             ModelPath = renameRows[0].ModelPath, OwnerId = id, ParameterKey = key, Raw = raw, Display = raw,
