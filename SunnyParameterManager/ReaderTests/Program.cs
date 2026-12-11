@@ -268,5 +268,20 @@ exclusionQuery.ExcludedKinds = [TypePropertyReviewQuery.Imports, TypePropertyRev
     TypePropertyReviewQuery.PointClouds, TypePropertyReviewQuery.DetailItems];
 Check(TypePropertyReviewReader.Read(exclusionDoc, exclusionQuery).Types.Select(item => item.Name).SequenceEqual(new[] { "난간", "일반 모델" }),
     "가져오기 유형·난간동자·점 구름·상세 항목 제외, 일반 난간과 모델 유형 유지");
+typeReviewInstance.Parameters.Add(new() { Definition = new() { Name = "층" }, Value = "지상1층" });
+foreach (var (external, floor) in new[] { ("0", "지상1층"), ("1", "지상2층") })
+{
+    var placement = new Element { TypeId = typeReviewType.Id };
+    placement.Parameters.Add(new() { Definition = new() { Name = "IsExternal" }, Value = external });
+    placement.Parameters.Add(new() { Definition = new() { Name = "층" }, Value = floor });
+    typeReviewDoc.Elements.Add(placement);
+}
+var grouped = TypePropertyReviewReader.Read(typeReviewDoc, new TypePropertyReviewQuery
+{
+    SplitValueRows = true, ElementParameters = ["IsExternal", "층"], ReadWorkset = true
+}).Types.Single(t => t.Name == typeReviewType.Name);
+Check(grouped.InstanceGroups.Select(group => (group.Count, group.Values["IsExternal"].Text, group.Values["층"].Text))
+    .SequenceEqual(new[] { (2, (string?)"0", (string?)"지상1층"), (1, (string?)"1", (string?)"지상2층") }) &&
+    grouped.InstanceValues.Count == 0, "실제 요소별 값 조합을 보존하고 같은 조합은 배치 수로 합산");
 ValueAuditPlacementTests.Run(Check);
 Console.WriteLine($"TOTAL {count} PASS · 실제 ParameterReader/CleanupWriter/ValueAuditPlacements의 API 대역 검사; RVT 저장 검증 아님");

@@ -209,6 +209,35 @@ internal static class TypePropertyReviewTests
             check(cells.Values.All(cell => cell.Value != unplaced.Name) && !cells.ContainsKey("D5"), "미배치 유형 행과 해당 강조 셀 모두 제외");
             check((string?)cells["H3"].Attribute("s") == "5" && (string?)cells["M3"].Attribute("s") == "5" && (string?)cells["L3"].Attribute("s") != "5" &&
                 (string?)cells["K3"].Attribute("s") != "5" && cells["Q3"].Value.Contains("재료명"), "문제 셀만 빨간 스타일로 표시하고 원인을 기록");
+
+            const string splitDefinition = """
+                {"Version":14,"Name":"값 조합별 검토","TypePropertyReview":{"Settings":{
+                "TypePrefixes":[],"SplitValueRows":true,"Columns":[{"Name":"IsExternal"},
+                {"Name":"층","Check":"AllowedValues","AllowedValues":["지상1층","지상2층"]}]}}}
+                """;
+            var splitRules = RulePlanner.Parse(splitDefinition);
+            var groupedType = new TypePropertyEntry
+            {
+                Name = "KAC-A-WA1110", InstanceCount = 3, ElementId = "18",
+                TypeValues = new() { ["층"] = new("지상3층") },
+                InstanceGroups = [
+                    new() { Count = 2, Values = new() { ["IsExternal"] = new("아니오"), ["층"] = new("지상1층") } },
+                    new() { Count = 1, Values = new() { ["IsExternal"] = new("예"), ["층"] = new("지상2층") } }]
+            };
+            var groupedModel = new ModelSnapshot { Title = "값 조합", Path = "PUS-SA.rvt", Query = QueryPlan.FromRules(splitRules),
+                TypePropertyReview = new() { FormatVersion = TypePropertyReviewSnapshot.CurrentFormatVersion, Types = [groupedType] } };
+            QueryPlan.RequireCoverage([groupedModel], splitRules);
+            reject(() => QueryPlan.RequireCoverage([model], splitRules), "이전 값 집계 조회는 행 분리 전에 재조회");
+            var splitReport = TypePropertyReviewWorkbook.Save(rulePath, [groupedModel], splitRules.TypePropertyReview!);
+            using var splitZip = ZipFile.OpenRead(splitReport.Path);
+            using var detailStream = splitZip.GetEntry("xl/worksheets/sheet2.xml")!.Open();
+            var detail = XDocument.Load(detailStream).Descendants(ns + "c").ToDictionary(c => (string)c.Attribute("r")!);
+            check(detail["D2"].Value == detail["D3"].Value && detail["F2"].Value == "2" && detail["F3"].Value == "1" &&
+                detail["G2"].Value == "아니오" && detail["H2"].Value == "지상1층" &&
+                detail["G3"].Value == "예" && detail["H3"].Value == "지상2층" && detail["F4"].Value == "" &&
+                detail["H4"].Value == "지상3층" && detail["I4"].Value.Contains("유형 매개변수 별도 값") &&
+                (string?)detail["H4"].Attribute("s") == "5" && splitReport.IssueCount == 1,
+                "엑셀에 실제 속성 조합별 배치 수와 별도의 유형값을 표시하고 강조 셀 집계");
         }
         finally
         {

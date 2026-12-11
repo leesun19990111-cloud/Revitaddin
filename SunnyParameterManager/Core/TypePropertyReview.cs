@@ -29,11 +29,19 @@ public sealed class TypePropertyEntry
     public int InstanceCount { get; set; }
     public Dictionary<string, TypePropertyValue> TypeValues { get; set; } = [];
     public Dictionary<string, HashSet<TypePropertyValue>> InstanceValues { get; set; } = [];
+    public List<TypePropertyInstanceGroup> InstanceGroups { get; set; } = [];
+}
+
+public sealed class TypePropertyInstanceGroup
+{
+    public int Count { get; set; }
+    public Dictionary<string, TypePropertyValue> Values { get; set; } = [];
 }
 
 public sealed record TypePropertyValue(string? Text = null, bool Ambiguous = false);
 public sealed record TypePropertyCell(string Value, string Issue = "");
-public sealed record TypePropertyRow(TypePropertyEntry Type, string NameIssue, List<TypePropertyCell> Cells);
+public sealed record TypePropertyRow(TypePropertyEntry Type, string NameIssue, List<TypePropertyCell> Cells,
+    int? InstanceCount, bool TypeOnly = false);
 
 public sealed partial class TypePropertyReview
 {
@@ -105,18 +113,48 @@ public sealed partial class TypePropertyReview
             var code = matchesScope ? KacRulePlanner.TypeCode(type.Name.ToUpperInvariant()) : "";
             var ifc = _ifc.FirstOrDefault(i => code.StartsWith(i.Prefix, StringComparison.Ordinal))?.Value;
             var classification = _classification.GetValueOrDefault(code);
-            yield return new(type, nameIssue, _columns.Select(c => InspectColumn(c.Config, c.Pattern)).ToList());
+            if (!Settings.SplitValueRows || type.InstanceCount == 0)
+            {
+                yield return new(type, nameIssue, ReadColumns(), type.InstanceCount);
+                continue;
+            }
 
-            TypePropertyCell InspectColumn(TypePropertyReviewColumn column, Regex? pattern)
+            if (type.InstanceGroups.Sum(group => (long)group.Count) != type.InstanceCount ||
+                type.InstanceGroups.Any(group => group.Count <= 0))
+                throw new InvalidOperationException(model.Title + " · 배치 요소의 값 조합을 확인할 수 없습니다. 룰셋을 선택하고 다시 조회하세요.");
+
+            var separateTypeFields = _columns.Select(c => c.Config)
+                .Where(column => column.Scope == "유형·인스턴스" &&
+                    type.TypeValues.TryGetValue(column.ElementKey, out var typeValue) && (typeValue.Text != null || typeValue.Ambiguous) &&
+                    type.InstanceGroups.All(group => group.Values.TryGetValue(column.ElementKey, out var value) &&
+                        (value.Text != null || value.Ambiguous) && value != typeValue))
+                .Select(column => column.Name).ToHashSet(StringComparer.Ordinal);
+            var rows = new Dictionary<TypePropertyCell[], int>(SequenceComparer<TypePropertyCell>());
+            foreach (var group in type.InstanceGroups)
+            {
+                var cells = ReadColumns(group.Values).ToArray();
+                rows[cells] = rows.GetValueOrDefault(cells) + group.Count;
+            }
+            foreach (var (cells, count) in rows)
+                yield return new(type, nameIssue, [.. cells], count);
+            if (separateTypeFields.Count > 0)
+                yield return new(type, "", _columns.Select(c => separateTypeFields.Contains(c.Config.Name)
+                    ? InspectColumn(c.Config, c.Pattern, typeOnly: true) : new TypePropertyCell("")).ToList(), null, TypeOnly: true);
+
+            List<TypePropertyCell> ReadColumns(IReadOnlyDictionary<string, TypePropertyValue>? group = null) =>
+                _columns.Select(c => InspectColumn(c.Config, c.Pattern, group)).ToList();
+
+            TypePropertyCell InspectColumn(TypePropertyReviewColumn column, Regex? pattern,
+                IReadOnlyDictionary<string, TypePropertyValue>? group = null, bool typeOnly = false)
             {
                 if (column.Scope == "인스턴스" && type.InstanceCount == 0)
                     return new(column.Source == "Workset" ? "미배치" : "");
                 if (!matchesScope)
-                    return column.Source == "Workset" ? Check(Values(type, column)) : new("");
+                    return column.Source == "Workset" ? Check(Values(type, column, group)) : new("");
 
                 IEnumerable<TypePropertyValue> values = column.Scope == "프로젝트 정보"
                     ? [snapshot.ProjectValues.GetValueOrDefault(column.Field) ?? new()]
-                    : Values(type, column);
+                    : Values(type, column, group, typeOnly);
                 return column.Check == "Display" ? Check(values) : Check(values, Verify);
 
                 string Verify(string? value)
@@ -144,6 +182,16 @@ public sealed partial class TypePropertyReview
         }
     }
 
+    public static IEqualityComparer<T[]> SequenceComparer<T>() where T : IEquatable<T> =>
+        EqualityComparer<T[]>.Create(
+            (left, right) => left.AsSpan().SequenceEqual(right.AsSpan()),
+            values =>
+            {
+                var hash = new HashCode();
+                foreach (var value in values) hash.Add(value);
+                return hash.ToHashCode();
+            });
+
     private static string Issue(string? message, string fallback) => string.IsNullOrWhiteSpace(message) ? fallback : message;
 
     private static string CheckPrefixValue(string typeName, string? value, TypePropertyReviewColumn column, StringComparison comparison)
@@ -156,13 +204,21 @@ public sealed partial class TypePropertyReview
         return column.Source == "Workset" ? $"‘{expected}’이 포함된 작업세트 필요" : $"‘{expected}’ 포함 필요";
     }
 
-    private static IEnumerable<TypePropertyValue> Values(TypePropertyEntry type, TypePropertyReviewColumn column)
+    private static IEnumerable<TypePropertyValue> Values(TypePropertyEntry type, TypePropertyReviewColumn column,
+        IReadOnlyDictionary<string, TypePropertyValue>? group, bool typeOnly = false)
     {
         var typeValue = type.TypeValues.GetValueOrDefault(column.ElementKey);
         var instances = type.InstanceValues.GetValueOrDefault(column.ElementKey);
-        if (column.Scope == "유형")
+        if (column.Scope == "유형" || typeOnly)
         {
             yield return typeValue ?? new();
+            yield break;
+        }
+        if (group != null)
+        {
+            var value = group.GetValueOrDefault(column.ElementKey);
+            yield return column.Scope == "인스턴스" || value is { Text: not null } or { Ambiguous: true }
+                ? value ?? new() : typeValue ?? new();
             yield break;
         }
         if (column.Scope == "인스턴스")

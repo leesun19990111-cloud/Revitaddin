@@ -42,6 +42,8 @@ internal static class TypePropertyReviewReader
         }
         if (entries.Count == 0) return result;
         var worksetTable = query.ReadWorkset && doc.IsWorkshared ? doc.GetWorksetTable() : null;
+        var groupedValues = new Dictionary<ElementId, Dictionary<TypePropertyValue[], TypePropertyInstanceGroup>>();
+        var valuesComparer = TypePropertyReview.SequenceComparer<TypePropertyValue>();
         foreach (var element in new FilteredElementCollector(doc).WhereElementIsNotElementType())
         {
             var typeId = element.GetTypeId();
@@ -49,11 +51,34 @@ internal static class TypePropertyReviewReader
             if (excludeImports && element is ImportInstance || excludePointClouds && element is PointCloudInstance)
             {
                 entries.Remove(typeId);
+                groupedValues.Remove(typeId);
                 continue;
             }
             if (excludedCategories.Count > 0 && element.Category is { } category && excludedCategories.Contains(category.Id.Value)) continue;
             var entry = saved.Entry;
             entry.InstanceCount++;
+            if (query.SplitValueRows)
+            {
+                if (!groupedValues.TryGetValue(typeId, out var groups))
+                    groupedValues.Add(typeId, groups = new(valuesComparer));
+                var values = new TypePropertyValue[(query.ReadWorkset ? 1 : 0) + (saved.ReadAttributes ? fields.Count : 0)];
+                var start = 0;
+                if (query.ReadWorkset) values[start++] = new(worksetTable?.GetWorkset(element.WorksetId)?.Name);
+                if (saved.ReadAttributes)
+                    for (var i = 0; i < fields.Count; i++)
+                        values[start + i] = ReadField(element, fields[i].Name, false, fields[i].Ifc);
+                if (!groups.TryGetValue(values, out var group))
+                {
+                    group = new();
+                    if (query.ReadWorkset) group.Values[TypePropertyReviewQuery.WorksetField] = values[0];
+                    if (saved.ReadAttributes)
+                        for (var i = 0; i < fields.Count; i++) group.Values[fields[i].Key] = values[start + i];
+                    groups.Add(values, group);
+                    entry.InstanceGroups.Add(group);
+                }
+                group.Count++;
+                continue;
+            }
             if (query.ReadWorkset)
             {
                 if (!entry.InstanceValues.TryGetValue(TypePropertyReviewQuery.WorksetField, out var worksets))

@@ -10,6 +10,7 @@ public sealed class TypePropertyReviewSettings
 
     public List<string> TypePrefixes { get; set; } = ["KAC-A-", "KAC-S-"];
     public List<string> ExcludedKinds { get; set; } = [];
+    public bool SplitValueRows { get; set; }
     public bool IncludeUnplaced { get; set; }
     public string TypeNamePattern { get; set; } = DefaultTypeNamePattern;
     public string TypeNameMessage { get; set; } = DefaultTypeNameMessage;
@@ -136,6 +137,7 @@ public sealed class TypePropertyReviewQuery
     public const string DetailItems = "DetailItems";
     public List<string> TypePrefixes { get; set; } = [];
     public List<string> ExcludedKinds { get; set; } = [];
+    public bool SplitValueRows { get; set; }
     // 같은 이름의 일반 매개변수와 기본 IFC·작업세트를 같은 셀 값으로 합치지 않는다.
     public static string NamedElementKey(string name) =>
         name is WorksetField or IfcField || name.StartsWith('@') ? "@" + name : name;
@@ -150,6 +152,7 @@ public sealed class TypePropertyReviewQuery
     {
         TypePrefixes = settings.TypePrefixes.ToList(),
         ExcludedKinds = settings.ExcludedKinds.ToList(),
+        SplitValueRows = settings.SplitValueRows,
         IncludeUnplaced = settings.IncludeUnplaced,
         ElementParameters = ParameterNames(settings, project: false),
         ProjectParameters = ParameterNames(settings, project: true),
@@ -182,6 +185,7 @@ public sealed class TypePropertyReviewQuery
 
     internal bool Covers(TypePropertyReviewQuery required) =>
         (!required.IncludeUnplaced || IncludeUnplaced) && (!required.ReadIfc || ReadIfc) && (!required.ReadWorkset || ReadWorkset) &&
+        SplitValueRows == required.SplitValueRows &&
         ExcludedKinds.Count == required.ExcludedKinds.Count && ExcludedKinds.All(required.ExcludedKinds.Contains) &&
         required.ElementParameters.All(ElementParameters.Contains) && required.ProjectParameters.All(ProjectParameters.Contains) &&
         (TypePrefixes.Count == 0 || required.TypePrefixes.Count > 0 && required.TypePrefixes.All(IncludesAttributes));

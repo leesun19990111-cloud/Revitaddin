@@ -47,9 +47,10 @@ public static class TypePropertyReviewWorkbook
         {
             var type = row.Type;
             string[] values = [number == 1 ? model.Title : "", type.Category, type.Family, type.Name, type.ElementId,
-                type.InstanceCount.ToString(CultureInfo.InvariantCulture), .. row.Cells.Select(c => c.Value), ""];
+                row.InstanceCount?.ToString(CultureInfo.InvariantCulture) ?? "", .. row.Cells.Select(c => c.Value), ""];
             var red = new bool[headers.Length];
             var reasons = new List<string>();
+            if (row.TypeOnly) reasons.Add("유형 매개변수 별도 값");
             if (row.NameIssue.Length != 0)
             {
                 red[TypeNameColumn] = true;
@@ -65,7 +66,7 @@ public static class TypePropertyReviewWorkbook
                 reasons.Add($"{columns[i].Name} · {issue}");
             }
             values[^1] = string.Join(" | ", reasons);
-            RoomReviewWorkbook.Row(writer, ++number, values, missingRequired: red, numericColumn: 5);
+            RoomReviewWorkbook.Row(writer, ++number, values, missingRequired: red, numericColumn: row.TypeOnly ? -1 : 5);
         }
         writer.Write($"</sheetData><autoFilter ref=\"A1:{RoomReviewWorkbook.ColumnName(headers.Length - 1)}{number}\"/></worksheet>");
         return counts;
