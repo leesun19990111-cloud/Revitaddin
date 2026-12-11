@@ -95,6 +95,30 @@ internal static class KacRuleTests
             reject(() => SpaceRulePlanner.VerifySavedBuildingPlan(centralEdit, invalid), "적용 시 형식 밖 파일명의 저장된 계획 거부");
         }
         building.ProjectCentralPath = previousCentralPath;
+        const string procurementField = "조달청표준공사코드";
+        var selective = File();
+        selective.Kac!.BuildingNumberFromFileName = true;
+        selective.Kac.SelectedFields = ["제작정보", procurementField];
+        selective.Kac.InstanceFields = ["제작정보"];
+        selective.Kac.FillMissingFields = [procurementField];
+        var selectiveRule = RulePlanner.Parse(JsonSerializer.Serialize(selective));
+        var selectiveRows = Rows(path: building.ModelPath);
+        var procurement = selectiveRows.Single(row => row.Name == procurementField);
+        foreach (var existing in new[] { "검토 완료 코드", "ND" })
+        {
+            procurement.Raw = procurement.Display = existing;
+            var kept = Plan([.. selectiveRows, building], selectiveRule);
+            check(kept.Edits.Count == 2 && kept.Edits.Any(edit => edit.Field == "제작정보" && edit.Value == "KAC-v1.0") &&
+                kept.Edits.Any(edit => edit.Field == "건축물번호" && edit.Value == "1A002-1") &&
+                kept.Edits.All(edit => edit.Field != procurementField), "공란 전용 공사코드는 " + existing + " 보존, 건축물번호·제작정보 변경 가능");
+        }
+        procurement.Raw = procurement.Display = "  ";
+        var filled = Plan([.. selectiveRows, building], selectiveRule).Edits.Single(edit => edit.Field == procurementField);
+        check(filled.Value == "AEA110" && filled.Reason.Contains("시트!H100"), "공백뿐인 유형의 공사코드는 기준표와 출처로 보완");
+        foreach (var row in selectiveRows) row.TypeName = "KAC-S-CL9999_미등록";
+        check(Plan(selectiveRows, selectiveRule).Edits.All(edit => edit.Field != procurementField), "기준표에 없는 유형은 공사코드 추측 금지");
+        selective.Kac.FillMissingFields = ["재료명"];
+        reject(() => RulePlanner.Parse(JsonSerializer.Serialize(selective)), "선택하지 않은 매개변수의 공란 전용 조건 거부");
         ParameterRow NameRow(string id, string raw, string key, string group) => new()
         {
             ModelPath = renameRows[0].ModelPath, OwnerId = id, ParameterKey = key, Raw = raw, Display = raw,

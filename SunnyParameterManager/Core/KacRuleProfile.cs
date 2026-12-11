@@ -21,6 +21,7 @@ public sealed class KacRuleProfile
     public string UnresolvedMaterialValue { get; set; } = "";
     // 기존 '층' 텍스트만 정리한다. 레벨 참조나 빈 값을 추정해 채우지 않는다.
     public bool FillMissingOnly { get; set; }
+    public List<string> FillMissingFields { get; set; } = [];
     public bool ReportUnfilled { get; set; }
     public bool NormalizeFloorName { get; set; }
     public List<string> SelectedFields { get; set; } = [];
@@ -79,6 +80,9 @@ public static class KacRulePlanner
             p.InstanceFields.Any(n => !Fields.Contains(n) && !(n == "층" && p.NormalizeFloorName)))
             throw new InvalidOperationException("버전2 KAC 룰셋의 유형 범위·재료/미확인 정책·고정값·매핑표를 확인하세요. 일반 규칙과 혼합할 수 없습니다.");
         var fields = TargetFields(p).ToHashSet(StringComparer.Ordinal);
+        if (p.FillMissingFields == null || p.FillMissingFields.Distinct(StringComparer.Ordinal).Count() != p.FillMissingFields.Count ||
+            p.FillMissingFields.Any(name => !fields.Contains(name)))
+            throw new InvalidOperationException("공란만 채울 항목은 KAC 룰셋에서 선택한 매개변수 중 중복 없이 지정하세요.");
         if ((!p.BuildingNumberFromFileName || fields.Contains("KBIMS-부위코드") || fields.Contains("조달청표준공사코드")) && p.Classification.Count == 0 ||
             (!p.BuildingNumberFromFileName || fields.Contains(Fields[0])) && p.Ifc.Count == 0 ||
             p.BuildingNumberFromFileName && (p.Buildings.Count != 0 || p.MissingBuildingNumberValue.Length != 0))
@@ -299,7 +303,7 @@ public static class KacRulePlanner
                     notes.Add($"{label} / {name}: 확인 필요 — {why}. 기존값 유지");
                     plan.RecordKacBlanks(profile, first, candidates, name, value, why);
                 }
-                if (profile.FillMissingOnly && PreservePopulated(candidates, pendingByKey)) return;
+                if ((profile.FillMissingOnly || profile.FillMissingFields.Contains(name)) && PreservePopulated(candidates, pendingByKey)) return;
                 if (string.IsNullOrWhiteSpace(value)) { Skip(basis); return; }
                 if (candidates.Count != 1) { Skip($"{first.Scope} 매개변수 {candidates.Count}개 · {basis}"); return; }
                 var row = candidates[0];
@@ -372,6 +376,8 @@ public static class KacRulePlanner
         if (changed.ContainsKey("재료명") && profile.UnresolvedMaterialValue == "ND") plan.Notes.Add($"재료 미확인 → ND 변경 예정 {materialFallbacks:N0}개. 기존 KAC 대상만 적용하며, 재료 조회 실패·정보 누락·실제 읽기전용은 제외합니다.");
         plan.Notes.Add(profile.InstanceFields.Count == 0 ? "유형 매개변수만 변경합니다." : "배치 요소 추가 대상: " + string.Join(", ", fields.Where(profile.InstanceFields.Contains)) + ". 실제 유형 식별자로 연결합니다.");
         if (profile.FillMissingOnly) plan.Notes.Add("공란 보완: 조회 시 값이 있던 매개변수는 유지합니다.");
+        else if (profile.FillMissingFields.Count > 0)
+            plan.Notes.Add("공란만 채우는 항목: " + string.Join(", ", profile.FillMissingFields));
         if (profile.IncludesBuildingNumbers) PlanBuildingNumbers(profile, all, pendingByKey, plan);
         plan.Notes.Add("확인 필요 항목은 기존값을 유지합니다.");
         plan.Notes.AddRange(notes);
