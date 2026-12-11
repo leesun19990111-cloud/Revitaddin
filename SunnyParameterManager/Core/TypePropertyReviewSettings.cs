@@ -69,7 +69,7 @@ public sealed class TypePropertyReviewSettings
                 "ContainsByTypePrefix" => column.ValuesByTypePrefix?.Count is >= 1 and <= 100 &&
                     ValidNames(column.ValuesByTypePrefix.Keys, 100) && column.ValuesByTypePrefix.Values.All(ValidName),
                 "AirportCode" => column.Scope == "프로젝트 정보",
-                "BuildingNumber" => column.Scope == "프로젝트 정보" && profile.Buildings.Count > 0,
+                "BuildingNumber" => column.Scope == "프로젝트 정보" && (profile.BuildingNumberFromFileName || profile.Buildings.Count > 0),
                 "IfcMapping" => column.Scope != "프로젝트 정보" && profile.Ifc.Count > 0,
                 "KbimsMapping" or "ProcurementMapping" => column.Scope != "프로젝트 정보" && profile.Classification.Count > 0,
                 _ => false

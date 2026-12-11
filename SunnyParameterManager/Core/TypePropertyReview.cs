@@ -8,6 +8,10 @@ public sealed class TypePropertyReviewProfile
     public List<KacClassification> Classification { get; set; } = [];
     public List<KacIfcMapping> Ifc { get; set; } = [];
     public List<SpaceBuilding> Buildings { get; set; } = [];
+    public bool BuildingNumberFromFileName { get; set; }
+    public bool UseParentClassification { get; set; }
+    public bool UseNearestClassification { get; set; }
+    public string MissingClassificationValue { get; set; } = "";
     public List<string> Sources { get; set; } = [];
     public TypePropertyReviewSettings? Settings { get; set; }
 }
@@ -48,9 +52,10 @@ public sealed partial class TypePropertyReview
     private readonly TypePropertyReviewQuery _query;
     private readonly Regex? _typeNamePattern;
     private readonly List<(TypePropertyReviewColumn Config, Regex? Pattern)> _columns;
-    private readonly Dictionary<string, KacClassification> _classification;
+    private readonly KacClassificationLookup _classification;
     private readonly List<KacIfcMapping> _ifc;
     private readonly ILookup<string, SpaceBuilding> _buildings;
+    private readonly bool _buildingNumberFromFileName;
 
     public TypePropertyReviewSettings Settings { get; }
 
@@ -63,9 +68,11 @@ public sealed partial class TypePropertyReview
         _columns = Settings.Columns.Select(c => (c, c.Check == "Pattern"
             ? TypePropertyReviewSettings.CreatePattern(c.Pattern, c.IgnoreCase, c.Name)
             : null)).ToList();
-        _classification = profile.Classification.ToDictionary(x => x.Code, StringComparer.Ordinal);
+        _classification = new(profile.Classification, profile.UseParentClassification, profile.UseNearestClassification,
+            profile.MissingClassificationValue);
         _ifc = profile.Ifc.OrderByDescending(x => x.Prefix.Length).ToList();
         _buildings = profile.Buildings.ToLookup(x => x.Airport, StringComparer.Ordinal);
+        _buildingNumberFromFileName = profile.BuildingNumberFromFileName;
     }
 
     public static void Validate(RuleSet file)
@@ -77,9 +84,12 @@ public sealed partial class TypePropertyReview
             file.ProjectParameterTransfer || file.RoomReview || file.GuardhouseRooms || file.PreserveWorksets?.Count != 0 ||
             p.Classification?.Count is not (>= 0 and <= 10000) || p.Ifc?.Count is not (>= 0 and <= 200) ||
             p.Buildings?.Count is not (>= 0 and <= 5000) || p.Sources?.Count is not (>= 0 and <= 10) ||
+            p.MissingClassificationValue is not ("" or "ND") ||
+            !p.UseParentClassification && p.MissingClassificationValue != "" ||
             (p.Settings == null && p.Sources.Count == 0) ||
             p.Sources.Any(string.IsNullOrWhiteSpace) ||
-            p.Classification.Any(c => c == null || c.Code == null || !CodeFormat().IsMatch(c.Code) || c.Kbims == null || c.Procurement == null) ||
+            p.Classification.Any(c => c == null || c.Code == null || !CodeFormat().IsMatch(c.Code) ||
+                c.Kbims == null || c.Procurement == null || c.KbimsSource == null || c.ProcurementSource == null) ||
             p.Classification.DistinctBy(c => c.Code).Count() != p.Classification.Count ||
             p.Ifc.Any(i => i == null || string.IsNullOrWhiteSpace(i.Prefix) || i.Value == null || !IfcFormat().IsMatch(i.Value)) ||
             p.Ifc.DistinctBy(i => i.Prefix).Count() != p.Ifc.Count ||
@@ -99,7 +109,7 @@ public sealed partial class TypePropertyReview
         var fileName = Path.GetFileNameWithoutExtension(path);
         var prefix = fileName.Length >= 3 ? fileName[..3].ToUpperInvariant() : "";
         var airport = prefix is "CJU" or "MWX" or "PUS" or "GMP" ? prefix : "";
-        var (building, buildingIssue) = _columns.Any(c => c.Config.Check == "BuildingNumber") ? FindBuilding(airport, fileName) : (null, "");
+        var (building, buildingIssue) = _columns.Any(c => c.Config.Check == "BuildingNumber") ? FindBuilding(path, airport, fileName) : (null, "");
 
         var types = snapshot.Types.Where(t => Settings.IncludeUnplaced || t.InstanceCount > 0)
             .OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
@@ -112,7 +122,6 @@ public sealed partial class TypePropertyReview
             var matchesScope = _query.IncludesAttributes(type.Name);
             var code = matchesScope ? KacRulePlanner.TypeCode(type.Name.ToUpperInvariant()) : "";
             var ifc = _ifc.FirstOrDefault(i => code.StartsWith(i.Prefix, StringComparison.Ordinal))?.Value;
-            var classification = _classification.GetValueOrDefault(code);
             if (!Settings.SplitValueRows || type.InstanceCount == 0)
             {
                 yield return new(type, nameIssue, ReadColumns(), type.InstanceCount);
@@ -174,8 +183,8 @@ public sealed partial class TypePropertyReview
                         "AirportCode" => Expected(value, airport, "파일명 공항코드를 확인할 수 없음"),
                         "BuildingNumber" => Expected(value, building, buildingIssue),
                         "IfcMapping" => Expected(value, ifc, "유형 코드의 IFC 기준값 없음"),
-                        "KbimsMapping" => Expected(value, classification?.Kbims, "유형 코드의 KBIMS 기준값 없음"),
-                        "ProcurementMapping" => Expected(value, classification?.Procurement, "유형 코드의 조달청 기준값 없음"),
+                        "KbimsMapping" => Expected(value, _classification.Kbims(code).Value, "유형 코드의 KBIMS 기준값 없음"),
+                        "ProcurementMapping" => Expected(value, _classification.Procurement(code).Value, "유형 코드의 조달청 기준값 없음"),
                         _ => throw new InvalidOperationException(column.Name + " · 지원하지 않는 점검 방식입니다.")
                     };
                     return result.Length == 0 ? "" : Issue(column.Message, result);
@@ -257,8 +266,13 @@ public sealed partial class TypePropertyReview
             (Blank(actual) ? "공란" : "값 불일치") + $" (기준값 {expected})";
     }
 
-    private (string? Value, string Issue) FindBuilding(string airport, string fileName)
+    private (string? Value, string Issue) FindBuilding(string path, string airport, string fileName)
     {
+        if (_buildingNumberFromFileName)
+        {
+            var decision = KacRulePlanner.DecideFileNumber(path);
+            return (decision.Value, decision.Reason);
+        }
         if (airport.Length == 0) return (null, "파일명 공항코드를 확인할 수 없음");
         var coded = BuildingFileMatch.Parse(fileName + ".rvt");
         if (coded != null)

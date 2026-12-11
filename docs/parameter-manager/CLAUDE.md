@@ -1,5 +1,10 @@
 # 독립 매개변수 관리자
 
+## 0.9.26 — KAC 입력과 유형속성검토 기준 공유
+
+- Version14의 `TypePropertyReview`에서 `BuildingNumberFromFileName`, `UseParentClassification`, `UseNearestClassification`, `MissingClassificationValue`를 입력 룰셋과 같은 의미로 지원한다. 입력과 검토는 공통 분류 조회 및 중앙파일명 판정을 사용한다.
+- 기존 유형속성검토 룰셋은 설정이 없으면 기존의 건물표·정확 코드로 비교한다. 기준표나 판정 변경은 조회 범위를 넓히지 않는다.
+
 ## 0.9.25 — KAC 상위 분류 기준
 
 - Version2에서 `UseParentClassification`을 켜면 KBIMS와 조달청 공사코드를 각자 정확 코드, 십·백·천·0000 상위 분류 순으로 조회한다. `UseNearestClassification`을 같이 켜면 상위 근거가 없을 때에만 같은 접두어의 값이 있는 최근접 행을 선택한다. `MissingClassificationValue`가 ND이면 전혀 기준이 없는 항목에 ND와 검토 사유를 남긴다.

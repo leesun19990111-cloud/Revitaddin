@@ -8,6 +8,7 @@ internal static class TypePropertyReviewTests
 {
     public static void Run(Action<bool, string> check, Action<Action, string> reject)
     {
+        CheckInputStandards(check);
         const string definition = """
             {"Version":14,"Name":"유형속성검토","Rules":[],"TypePropertyReview":{
             "Classification":[{"Code":"CL1210","Kbims":"E22","Procurement":"AEA110"},{"Code":"WA1110","Kbims":"E2","Procurement":""}],
@@ -269,5 +270,64 @@ internal static class TypePropertyReviewTests
         {
             Directory.Delete(work, recursive: true);
         }
+    }
+
+    private static void CheckInputStandards(Action<bool, string> check)
+    {
+        const string reference = """
+            "Classification":[
+              {"Code":"WA2314","Kbims":"E24A"},
+              {"Code":"WA2300","Procurement":"ALB"},
+              {"Code":"WA2400","Kbims":"E24B","Procurement":"ALC"}
+            ],
+            "BuildingNumberFromFileName":true,"UseParentClassification":true,
+            "UseNearestClassification":true,"MissingClassificationValue":"ND"
+            """;
+        var editRules = RulePlanner.Parse("""
+            {"Version":2,"Name":"입력 기준","Kac":{"ManufacturerInfo":"KAC-v1.0","Company":"ND",
+            "MaterialPolicy":"외측-상단-천장하단-단일재료","UnresolvedPolicy":"기존값유지-확인필요",
+            "SelectedFields":["KBIMS-부위코드","조달청표준공사코드"],
+            """ + reference + "}}");
+        var reviewRules = RulePlanner.Parse("""
+            {"Version":14,"Name":"검토 기준","TypePropertyReview":{"Settings":{"Columns":[
+              {"Name":"건축물번호","Scope":"프로젝트 정보","Check":"BuildingNumber"},
+              {"Name":"KBIMS-부위코드","Scope":"유형","Check":"KbimsMapping"},
+              {"Name":"조달청표준공사코드","Scope":"유형","Check":"ProcurementMapping"}
+            ]},
+            """ + reference + "}}");
+        const string central = @"C:\중앙\CJU-1A002-1-구관제탑-SA.rvt";
+        const string local = @"C:\로컬\구관제탑_사용자.rvt";
+        ParameterRow Input(string field, string owner, string scope, string typeName = "") => new()
+        {
+            ModelPath = local, ProjectCentralPath = central, ModelTitle = "구관제탑", Scope = scope,
+            Name = field, ParameterKey = "param:" + field, OwnerId = owner, TypeName = typeName,
+            DataType = "autodesk.spec:spec.string-2.0.0", Storage = "String", Editor = "텍스트"
+        };
+        var parameters = new List<ParameterRow> { Input("건축물번호", "project", "프로젝트 정보") };
+        var model = new ModelSnapshot { Path = local, CentralPath = central, TypePropertyReview = new() { FormatVersion = TypePropertyReviewSnapshot.CurrentFormatVersion } };
+        foreach (var code in new[] { "WA2314", "WA2411", "WA8000", "SI9990" })
+        {
+            var name = "KAC-A-" + code;
+            parameters.Add(Input("KBIMS-부위코드", code, "유형", name));
+            parameters.Add(Input("조달청표준공사코드", code, "유형", name));
+            model.TypePropertyReview.Types.Add(new() { ElementId = code, Name = name, InstanceCount = 1 });
+        }
+        var applied = RulePlanner.Plan(editRules, parameters, [], false);
+        model.TypePropertyReview.ProjectValues["건축물번호"] = new(applied.Edits.Single(edit => edit.Field == "건축물번호").Value);
+        foreach (var type in model.TypePropertyReview.Types)
+            foreach (var edit in applied.Edits.Where(edit => edit.Original.OwnerId == type.ElementId))
+                type.TypeValues[edit.Field] = new(edit.Value);
+        var audit = new TypePropertyReview(reviewRules.TypePropertyReview!);
+        var rows = audit.Inspect(model).ToDictionary(row => row.Type.ElementId);
+        check(applied.Edits.Count == 9 && rows.Values.All(row => row.Cells.All(cell => cell.Issue.Length == 0)) &&
+            rows["WA2314"].Cells[1].Value == "E24A" && rows["WA2314"].Cells[2].Value == "ALB" &&
+            rows["WA2411"].Cells[1].Value == "E24B" && rows["WA8000"].Cells[2].Value == "ALC" &&
+            rows["SI9990"].Cells[1].Value == "ND" && rows["SI9990"].Cells[2].Value == "ND",
+            "입력값과 검토 기준 일치 · 정확 코드·상위 분류·최근접·ND 및 중앙파일명");
+        model.TypePropertyReview.ProjectValues["건축물번호"] = new("1A001-1");
+        var mismatchedBuilding = audit.Inspect(model).First().Cells[0].Issue;
+        model.TypePropertyReview.Types[0].TypeValues["조달청표준공사코드"] = new("ALC");
+        check(mismatchedBuilding.Contains("1A002-1") && audit.Inspect(model).First(row => row.Type.ElementId == "WA2314").Cells[2].Issue.Contains("ALB"),
+            "프로젝트 번호와 공사코드의 다른 기존 값은 입력 룰셋 기준으로 오류 표시");
     }
 }
