@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace SunnyParameterManager.Core;
 
 // 조회 범위는 결과와 함께 보관한다. null만 기존 전체 조회이며 빈 목록은 전체 조회가 아니다.
@@ -22,19 +24,23 @@ public sealed class QueryPlan
     public TypePropertyReviewQuery? TypeReview { get; set; }
     public bool IncludeOtherElements { get; set; }
     public ValueAuditProfile? ValueAudit { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IncludeOpeningHostAudit { get; set; }
     // 이전 Room 조회에는 Revit 고유 이름이 없으므로 새 보고서에 재사용하지 않는다.
     public int RoomIdentityVersion { get; set; }
 
     public void Validate()
     {
-        if (ValueAudit != null)
+        if (ValueAudit != null || IncludeOpeningHostAudit)
         {
             if (Version != 1 || Scopes?.Count != 0 || Names?.Count != 0 || Keys?.Count != 0 ||
                 TransferOnly || IncludeOuterMaterial || IncludeCleanup || IncludeDefinitions || IncludeMaterialAudit ||
                 IncludeLibraryCodeRename || IncludeTypeCodeFix || IncludeProjectBasePointAudit || IncludeCentralRebuild || IncludeRoomUse ||
                 IncludeTypePropertyReview || TypeReview != null || IncludeOtherElements || RoomIdentityVersion != 0)
                 throw new InvalidOperationException("값 검토는 매개변수 편집 조회와 함께 수행할 수 없습니다.");
-            ValueAudit.Validate();
+            if (ValueAudit != null && IncludeOpeningHostAudit)
+                throw new InvalidOperationException("호스트 절단 점검과 다른 값 검토는 별도로 실행하세요.");
+            ValueAudit?.Validate();
             return;
         }
         if (Version != 1 || Scopes == null || Names == null || Keys == null || Scopes.Count is < 1 or > 3 ||
@@ -81,7 +87,8 @@ public sealed class QueryPlan
         // 이전 조회 파일의 전용 조회 범위는 새 설정을 충족한다고 추정하지 않는다.
         if (IncludeTypePropertyReview && TypeReview == null) return false;
         Validate();
-        if (ValueAudit != null || required.ValueAudit != null) return false; // 값 검토는 항상 현재 모델을 새로 읽는다.
+        if (ValueAudit != null || required.ValueAudit != null || IncludeOpeningHostAudit != required.IncludeOpeningHostAudit)
+            return false;
         return (!required.IncludeLibraryCodeRename || IncludeLibraryCodeRename)
             && IncludeTypePropertyReview == required.IncludeTypePropertyReview
             && (!required.IncludeTypePropertyReview || TypeReview!.Covers(required.TypeReview!)) && (!IncludeRoomUse || IncludeOtherElements || required.IncludeRoomUse && !required.IncludeOtherElements) &&
@@ -93,6 +100,7 @@ public sealed class QueryPlan
         RulePlanner.Validate(rules);
         var kind = rules.GetKind();
         if (kind == RuleKind.ValueAudit) return new QueryPlan { ValueAudit = rules.ValueAudit };
+        if (kind == RuleKind.OpeningHostAudit) return new QueryPlan { IncludeOpeningHostAudit = true };
         if (kind == RuleKind.ProjectParameterTransfer) return ProjectParameterTransfer.DefinitionQuery();
         QueryPlan plan = kind switch
         {
@@ -197,6 +205,7 @@ public sealed class QueryPlan
         (model.Query?.Covers(this) ?? !(IncludeCleanup || IncludeLibraryCodeRename || IncludeTypeCodeFix)) &&
         (RoomIdentityVersion == 0 || model.RoomIdentityVersion >= RoomIdentityVersion) &&
         (!IncludeDefinitions || model.Definitions != null) &&
+        (!IncludeOpeningHostAudit || model.Query?.IncludeOpeningHostAudit == true && model.OpeningHosts != null) &&
         (!IncludeMaterialAudit || model.MaterialAuditItems != null) &&
         (!IncludeTypePropertyReview || model.Query?.TypeReview != null &&
             model.TypePropertyReview?.FormatVersion == TypePropertyReviewSnapshot.CurrentFormatVersion) &&

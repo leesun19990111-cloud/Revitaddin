@@ -34,6 +34,8 @@ public sealed class RuleSet
     public ValueAuditProfile? ValueAudit { get; set; }
     public LibraryCodeRenameProfile? LibraryCodeRename { get; set; }
     public bool GuardhouseRooms { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool OpeningHostAudit { get; set; }
 }
 
 public sealed class ParameterRule
@@ -170,7 +172,7 @@ public static class RulePlanner
             (RuleKind.ProjectParameterTransfer, file.ProjectParameterTransfer), (RuleKind.RoomUse, file.RoomUse != null),
             (RuleKind.RoomReview, file.RoomReview), (RuleKind.GuardhouseRooms, file.GuardhouseRooms),
             (RuleKind.TypePropertyReview, file.TypePropertyReview != null), (RuleKind.ValueAudit, file.ValueAudit != null),
-            (RuleKind.LibraryCodeRename, file.LibraryCodeRename != null)
+            (RuleKind.LibraryCodeRename, file.LibraryCodeRename != null), (RuleKind.OpeningHostAudit, file.OpeningHostAudit)
         ];
         if (profiles.Any(profile => profile.Active != (profile.Kind == expected)))
             throw new InvalidOperationException($"버전 {file.Version}의 전용 설정을 확인하세요. 한 파일에는 한 종류의 작업만 지정할 수 있습니다.");
@@ -245,6 +247,7 @@ public static class RulePlanner
             RuleKind.GuardhouseRooms => GuardhouseRoomRules.Plan(file, available, pending),
             RuleKind.TypePropertyReview => throw new InvalidOperationException("유형속성검토는 읽기 전용입니다. 룰셋 변경 검토에서 엑셀을 만듭니다."),
             RuleKind.ValueAudit => throw new InvalidOperationException("값 검토는 읽기 전용입니다. ‘값 검토 · 엑셀 저장’에서 실행하세요."),
+            RuleKind.OpeningHostAudit => throw new InvalidOperationException("호스트 절단 점검은 엑셀로만 결과를 저장합니다."),
             RuleKind.RoomReview => throw new InvalidOperationException("룸 검토 룰셋은 읽기 전용입니다. '룰셋 변경 검토'에서 엑셀만 만듭니다."),
             _ => PlanParameterValues(file, available, pending)
         };

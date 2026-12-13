@@ -18,5 +18,6 @@ public enum RuleKind
     GuardhouseRooms = 13,
     TypePropertyReview = 14,
     ValueAudit = 15,
-    LibraryCodeRename = 16
+    LibraryCodeRename = 16,
+    OpeningHostAudit = 17
 }

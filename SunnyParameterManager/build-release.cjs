@@ -11,7 +11,9 @@ const tag = version.replaceAll('.', '');
 const output = path.join(root, `SunnyParameterManagerInstaller_out_v${tag}`);
 const zip = path.join(root, `SunnyParameterManager_Installer_v.${version}.zip`);
 const scratch = path.join(__dirname, 'Build', `v${tag}`);
-const extras = ['먼저 읽어주세요.md', '룰셋 파일 안내.md', '연습용.sunnyrules.json', '중앙모델_분리재생성.sunnyrules.json', '프로젝트매개변수_표준전송.sunnyrules.json', '빌드정보.json'];
+const examples = ['연습용.sunnyrules.json', '중앙모델_분리재생성.sunnyrules.json',
+  '프로젝트매개변수_표준전송.sunnyrules.json', 'KAC_건축모델_호스트절단_점검.sunnyrules.json'];
+const extras = ['먼저 읽어주세요.md', '룰셋 파일 안내.md', ...examples, '빌드정보.json'];
 const sha = data => crypto.createHash('sha256').update(data).digest('hex').toUpperCase();
 const files = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? files(path.join(dir, e.name)) : [path.join(dir, e.name)]);
 const productFiles = dir => files(dir).filter(f => /^SunnyParameterManager(?:\.[\w-]+)*\.(exe|dll|pdb|json)$/i.test(path.basename(f)));
@@ -67,15 +69,13 @@ for (const [buildDir, destination] of [['Desktop', payload], ['Bridge', path.joi
 fs.writeFileSync(path.join(payload, 'files.sha256.json'), JSON.stringify(hashes, null, 2));
 fs.copyFileSync(path.join(root, 'docs/parameter-manager/사용안내.md'), path.join(output, '먼저 읽어주세요.md'));
 fs.copyFileSync(path.join(root, 'docs/parameter-manager/룰셋 파일 안내.md'), path.join(output, '룰셋 파일 안내.md'));
-fs.copyFileSync(path.join(root, 'SunnyParameterManager/Examples/연습용.sunnyrules.json'), path.join(output, '연습용.sunnyrules.json'));
-fs.copyFileSync(path.join(root, 'SunnyParameterManager/Examples/중앙모델_분리재생성.sunnyrules.json'), path.join(output, '중앙모델_분리재생성.sunnyrules.json'));
-fs.copyFileSync(path.join(root, 'SunnyParameterManager/Examples/프로젝트매개변수_표준전송.sunnyrules.json'), path.join(output, '프로젝트매개변수_표준전송.sunnyrules.json'));
+for (const example of examples) fs.copyFileSync(path.join(__dirname, 'Examples', example), path.join(output, example));
 const sourceChecks = {};
 for (const file of files(path.join(root, 'SunnyParameterManager'))) {
   if (!/[/\\](bin|obj|Build)[/\\]/.test(file) && /\.(cs|csproj|xaml|cjs|ps1)$/.test(file)) sourceChecks[rel(root, file)] = sha(fs.readFileSync(file));
 }
 for (const name of ['Program.cs', 'ParameterManagerInstaller.cs', 'SunnyToolsInstaller.csproj']) sourceChecks['SunnyToolsInstaller/' + name] = sha(fs.readFileSync(path.join(root, 'SunnyToolsInstaller', name)));
-fs.writeFileSync(path.join(output, '빌드정보.json'), JSON.stringify({ version, builtUtc: new Date().toISOString(), tests: 'Core/WPF·Lifecycle·Material·Reader·Links·Worker·Definition 전체 (빌드 전 실행)', liveRevitTested: false, liveDiagnostic: '작업세트·룸 검토·ND 검토 설정과 기존 룰셋 호환을 검사했다.', sourceChecks }, null, 2));
+fs.writeFileSync(path.join(output, '빌드정보.json'), JSON.stringify({ version, builtUtc: new Date().toISOString(), tests: 'Core/WPF·Lifecycle·Material·Reader·Links·Worker·Definition 전체 (빌드 전 실행)', liveRevitTested: false, liveDiagnostic: '절단 경고·호스트 참조·SA 대조·엑셀 비덮어쓰기를 검사했다.', sourceChecks }, null, 2));
 // 보안 제품이 폴더 열거 시 만드는 임시 미끼 파일을 읽거나 배포하지 않는다. 검증한 파일만 지정한다.
 archive('Create');
 verify();

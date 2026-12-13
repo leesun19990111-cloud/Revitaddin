@@ -5,11 +5,13 @@ namespace Autodesk.Revit.DB
  public enum CategoryType { Model, Annotation, Internal }
  public enum ViewType { Undefined, FloorPlan, CeilingPlan, Elevation, Section, Detail, DraftingView, Legend, Schedule, ThreeD, DrawingSheet, Internal, ProjectBrowser, SystemBrowser }
  public enum StorageType { String, Integer, Double, ElementId }
- public enum BuiltInParameter { ELEM_PARTITION_PARAM = -1002053, IFC_EXPORT_ELEMENT_TYPE_AS = -1019015, IFC_EXPORT_ELEMENT_AS = -1019014, ROOM_NAME = -1006900, ROOM_NUMBER = -1006901, ROOM_LEVEL_ID = -1006916, ROOM_OCCUPANCY = -1006907, SYMBOL_NAME_PARAM = -1002001, ALL_MODEL_TYPE_NAME = -1002002, BASEPOINT_NORTHSOUTH_PARAM = -1150191, BASEPOINT_EASTWEST_PARAM = -1150192, BASEPOINT_ELEVATION_PARAM = -1150193, BASEPOINT_ANGLETON_PARAM = -1150194 }
+ public enum BuiltInParameter { ELEM_PARTITION_PARAM = -1002053, IFC_EXPORT_ELEMENT_TYPE_AS = -1019015, IFC_EXPORT_ELEMENT_AS = -1019014, ROOM_NAME = -1006900, ROOM_NUMBER = -1006901, ROOM_LEVEL_ID = -1006916, ROOM_OCCUPANCY = -1006907, SYMBOL_NAME_PARAM = -1002001, ALL_MODEL_TYPE_NAME = -1002002, BASEPOINT_NORTHSOUTH_PARAM = -1150191, BASEPOINT_EASTWEST_PARAM = -1150192, BASEPOINT_ELEVATION_PARAM = -1150193, BASEPOINT_ANGLETON_PARAM = -1150194, ALL_MODEL_MARK = -1001203 }
  public enum BuiltInCategory { OST_Rooms = -2000160, OST_LegendComponents = -2000575, OST_PreviewLegendComponents = -2000576,
   OST_ImportObjectStyles, OST_PointClouds, OST_StairsRailingBaluster, OST_DetailComponents,
   OST_StairsRuns, OST_StairsLandings, OST_StairsSupports, OST_RailingTopRail, OST_StructuralTruss,
-  OST_MechanicalEquipment, OST_RasterImages, OST_SpecialityEquipment, OST_Stairs, OST_StructuralFraming }
+  OST_MechanicalEquipment, OST_RasterImages, OST_SpecialityEquipment, OST_Stairs, OST_StructuralFraming,
+  OST_Doors = -2000023, OST_Windows = -2000014 }
+ public enum FamilyPlacementType { OneLevelBased, OneLevelBasedHosted, WorkPlaneBased }
  public enum WorksetKind { UserWorkset }
  public enum CheckoutStatus { NotOwned, OwnedByOtherUser }
  public static class WorksharingUtils { public static CheckoutStatus GetCheckoutStatus(Document doc, ElementId id) => doc.OtherOwner ? CheckoutStatus.OwnedByOtherUser : CheckoutStatus.NotOwned; }
@@ -68,8 +70,31 @@ namespace Autodesk.Revit.DB
  }
  public class ElementType : Element { public string FamilyName { get; set; } = "패밀리"; public bool CanBeRenamed { get; set; } = true; }
  public class Group : Element { }
- public class Family : Element { public bool IsInPlace { get; set; } public Category? FamilyCategory => Category; }
+ public class Family : Element { public bool IsInPlace { get; set; } public Category? FamilyCategory => Category; public FamilyPlacementType FamilyPlacementType { get; set; } }
  public class FamilySymbol : ElementType { public Family Family { get; init; } = new(); }
+ public class Wall : Element { }
+ public class Reference { public ElementId ElementId { get; set; } = ElementId.InvalidElementId; }
+ public class FamilyInstance : Element
+ {
+  public FamilySymbol Symbol { get; init; } = new();
+  public Element? Host { get; set; }
+  public Reference? HostFace { get; set; }
+  public Element? SuperComponent { get; set; }
+ }
+ public sealed record FailureDefinitionId(Guid Guid);
+ public static class BuiltInFailures
+ {
+  public static class CutFailures
+  {
+   public static FailureDefinitionId InstanceNotCuttingAnything { get; } = new(Guid.NewGuid());
+  }
+ }
+ public sealed record FailureMessage(FailureDefinitionId Id, string Message, params ElementId[] Elements)
+ {
+  public FailureDefinitionId GetFailureDefinitionId() => Id;
+  public string GetDescriptionText() => Message;
+  public ICollection<ElementId> GetFailingElements() => Elements;
+ }
  public class HostObjAttributes : ElementType { public CompoundStructure? Structure { get; set; } = new(); public CompoundStructure? GetCompoundStructure() => Structure; }
  public class CompoundStructure : IDisposable { public double Width { get; set; } = 1; public bool IsVerticallyCompound { get; set; } public bool Homogeneous { get; set; } = true; public int VariableLayerIndex { get; set; } = -1; public List<ElementId> LayerMaterials { get; } = []; public int LayerCount => LayerMaterials.Count; public ElementId GetMaterialId(int index) => LayerMaterials[index]; public bool IsVerticallyHomogeneous() => Homogeneous; public double GetWidth() => Width; public void Dispose() { } }
  public sealed class ProjectInfo : Element { }
@@ -131,6 +156,8 @@ namespace Autodesk.Revit.DB
   public bool OtherOwner { get; set; } public List<Workset> Worksets { get; } = [];
   public Element? GetElement(string id) => Elements.FirstOrDefault(e => e.UniqueId == id);
   public Element? GetElement(ElementId id) => Elements.FirstOrDefault(e => e.Id == id);
+  public List<FailureMessage> Warnings { get; } = [];
+  public IList<FailureMessage> GetWarnings() => Warnings;
   public Units GetUnits() => new(); public WorksetTable GetWorksetTable() => new(Worksets);
  }
  public sealed class FilteredElementCollector(Document doc) : IEnumerable<Element>, IDisposable

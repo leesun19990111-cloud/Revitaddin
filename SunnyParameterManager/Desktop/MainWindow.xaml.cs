@@ -339,7 +339,8 @@ public partial class MainWindow : Window
         await Run(async () =>
         {
             if (_models.Count == 0) throw new InvalidOperationException("먼저 RVT 파일을 추가하세요.");
-            var targets = _models.Where(m => (!onlyUnread || m.Snapshot == null) && (selectedPaths == null || selectedPaths.Contains(m.Path, StringComparer.OrdinalIgnoreCase))).ToList();
+            var eligible = _loadedRules?.OpeningHostAudit == true ? OpeningHostTargets() : _models;
+            var targets = eligible.Where(m => (!onlyUnread || m.Snapshot == null) && (selectedPaths == null || selectedPaths.Contains(m.Path, StringComparer.OrdinalIgnoreCase))).ToList();
             if (targets.Count == 0) { StatusText.Text = "선택한 파일은 이미 읽었습니다."; return; }
             var query = _selectedRuleQuery;
             StatusText.Text = "파일을 읽을 준비 중입니다. 처음에는 Revit 시작에 몇 분 걸릴 수 있습니다.";
@@ -389,13 +390,14 @@ public partial class MainWindow : Window
             RefreshFields();
             StatusText.Text = batch.Blocked ? $"조회 중단 · 작업용 Revit 확인 필요. 남은 파일 {batch.Remaining}개와 기존 결과·변경 예정은 유지됩니다." : batch.Stopped
                 ? $"조회 중지 · 처리 {batch.Attempted}개 / 실패 {batch.Failed}개 / 미처리 {batch.Remaining}개. 상단의 ‘조회’로 이어갈 수 있습니다."
-                : _models.All(m => m.Snapshot != null)
+                : eligible.All(m => m.Snapshot != null)
                 ? "파일을 읽었습니다. 룰셋 변경 검토 또는 직접 입력을 진행하세요."
                 : $"이번 조회 실패 {batch.Failed}개 · 남은 파일 {batch.Remaining}개. 처리 결과를 확인하세요. 상단의 ‘조회’로 미조회 파일을 읽을 수 있습니다.";
-            MainTabs.SelectedItem = _models.Any(m => m.Snapshot == null) ? ResultsTab : previousTab;
+            MainTabs.SelectedItem = eligible.Any(m => m.Snapshot == null) ? ResultsTab : previousTab;
             completed = !batch.Blocked && !batch.Stopped && !_worker.NeedsAttention;
         });
-        if (completed && _loadedRules != null && !_loadedRules.ProjectParameterTransfer && _models.Count > 0 && _models.All(m => m.Snapshot != null && !m.Snapshot.RequiresRequery))
+        if (completed && _loadedRules != null && !_loadedRules.ProjectParameterTransfer && _models.Count > 0 &&
+            (_loadedRules.OpeningHostAudit ? OpeningHostReportReady() : _models.All(m => m.Snapshot != null && !m.Snapshot.RequiresRequery)))
             Guard(PrepareSelectedRules);
     }
     private static string ModelIdentityPath(ModelSnapshot s) => s.CentralRebuild != null ? s.CanonicalPath : s.CentralPath.Length > 0 ? s.CentralPath : s.CanonicalPath;
@@ -533,7 +535,7 @@ public partial class MainWindow : Window
         PendingText.Text = _loadedRules?.ProjectParameterTransfer == true
             ? _transferReviewed ? $"기준 {_transferSource?.Title} · 기본 표준 전송 대상 {transferCount:N0}개 모델 · 실제 파일 반영 전" : "기준 파일 선택 → 룰셋 변경 검토를 진행하세요."
             : rebuildReady ? $"새 중앙 재생성 대상 {_models.Count:N0}개 모델 · 아직 적용 전" : $"변경 예정 {_edits.Count:N0}건 / {_edits.Values.Select(e => e.Original.ModelPath).Distinct().Count()}개 모델" + (_sample ? " · 샘플: 실제 적용 불가" : heldCount > 0 ? $" · 재조회 전 보류 {heldCount:N0}건" : " · 최종 적용 전에는 파일을 수정하지 않습니다.");
-        ApplyButton.IsEnabled = !_busy && !_sample && (_additionalRules.Count == 0 || _batchReviewed) && _loadedRules?.ValueAudit == null && _loadedRules?.MaterialAudit != true && _loadedRules?.ProjectBasePointAudit != true && _loadedRules?.RoomReview != true && _loadedRules?.TypePropertyReview == null &&
+        ApplyButton.IsEnabled = !_busy && !_sample && (_additionalRules.Count == 0 || _batchReviewed) && _loadedRules?.ValueAudit == null && _loadedRules?.MaterialAudit != true && _loadedRules?.ProjectBasePointAudit != true && _loadedRules?.RoomReview != true && _loadedRules?.TypePropertyReview == null && _loadedRules?.OpeningHostAudit != true &&
             (_loadedRules?.ProjectParameterTransfer == true ? transferCount > 0 : rebuildReady || applicableCount > 0) && !_worker.NeedsAttention;
         ApplyButton.Content = _loadedRules?.ProjectParameterTransfer == true ? "프로젝트 매개변수 전송 · 중앙 동기화" : _loadedRules?.RebuildCentral == true ? "새 중앙으로 교체 · 동기화" : "RVT에 저장 · 중앙 동기화";
         ReviewButton.IsEnabled = !_busy && (_loadedRules?.ProjectParameterTransfer == true ? _transferReviewed : rebuildReady || _edits.Count > 0);
@@ -541,12 +543,16 @@ public partial class MainWindow : Window
         WelcomePanel.Visibility = _models.Count == 0 && !_busy ? Visibility.Visible : Visibility.Collapsed;
         RulesButton.IsEnabled = !_busy;
         AddRulesButton.IsEnabled = !_busy && _loadedRules != null && _loadedRules.ValueAudit == null;
-        var unreadCount = _models.Count(m => m.Snapshot == null && !m.ReadFailed);
+        var unreadCount = (_loadedRules?.OpeningHostAudit == true ? OpeningHostTargets() : _models)
+            .Count(m => m.Snapshot == null && !m.ReadFailed);
         ReadButton.Visibility = _loadedRules?.ValueAudit == null ? Visibility.Visible : Visibility.Collapsed;
         ReadButton.IsEnabled = !_busy && !_sample && unreadCount > 0;
-        ReviewRulesButton.Content = _loadedRules?.ValueAudit != null ? "값 검토 · 엑셀 저장" : "룰셋 변경 검토";
+        ReviewRulesButton.Content = _loadedRules?.OpeningHostAudit == true ? "호스트 점검 · 엑셀 저장" :
+            _loadedRules?.ValueAudit != null ? "값 검토 · 엑셀 저장" : "룰셋 변경 검토";
         ReviewRulesButton.IsEnabled = !_busy && _loadedRules != null && (_loadedRules.ProjectParameterTransfer
-            ? _models.Count > 1 : _models.Count > 0 && (_loadedRules.ValueAudit != null || _models.All(m => m.Snapshot != null && !m.Snapshot.RequiresRequery)));
+            ? _models.Count > 1 : _models.Count > 0 && (_loadedRules.ValueAudit != null ||
+                (_loadedRules.OpeningHostAudit ? OpeningHostReportReady() :
+                    _models.All(m => m.Snapshot != null && !m.Snapshot.RequiresRequery))));
         RulesButton.Content = _loadedRules == null ? "룰셋 먼저 불러오기" : "룰셋 바꾸기";
         WelcomeRulesButton.Content = _loadedRules == null ? "1. 룰셋 먼저 불러오기" : "선택한 룰셋 바꾸기";
         WelcomeRulesPanel.Visibility = _loadedRules == null ? Visibility.Collapsed : Visibility.Visible;
@@ -568,6 +574,7 @@ public partial class MainWindow : Window
         RuleKind.ProjectParameterTransfer => "기준 RVT 1개 → 나머지 RVT · Revit 기본 표준 전송의 프로젝트 매개변수 항목",
         RuleKind.CentralRebuild => "작업세트 유지 · 새 중앙 재생성",
         RuleKind.BasePointAudit => "프로젝트·측량 기준점 공유대지 점검·엑셀 2개 시트",
+        RuleKind.OpeningHostAudit => "건축 모델 절단 경고·호스트 참조 확인 · 모델별 엑셀",
         RuleKind.TypePropertyReview => "유형명·선택 속성 · 읽기 전용 엑셀",
         RuleKind.RoomReview => "ROOM 전체 · 읽기 전용 20열 엑셀",
         RuleKind.RoomUse when file.RoomUse!.SpaceClassification => "Room 실명 기준 용도·공간분류코드 판정·변경",

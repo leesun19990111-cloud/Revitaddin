@@ -60,7 +60,8 @@ public partial class MainWindow
         query ??= QueryPlan.FromRules(file);
         if (file.SampleOnly && !_sample) throw new InvalidOperationException("연습용 룰셋은 샘플 모드에서만 사용하세요.");
         if (file.ValueAudit != null && _sample) throw new InvalidOperationException("값 검토는 실제 RVT 파일을 선택해 실행하세요.");
-        if ((file.MaterialAudit || file.ProjectBasePointAudit || file.RebuildCentral || file.ProjectParameterTransfer || file.RoomReview || file.TypePropertyReview != null || file.ValueAudit != null) && _edits.Count > 0)
+        if (file.OpeningHostAudit && _sample) throw new InvalidOperationException("호스트 절단 점검은 실제 RVT 파일을 선택해 실행하세요.");
+        if ((file.MaterialAudit || file.ProjectBasePointAudit || file.RebuildCentral || file.ProjectParameterTransfer || file.RoomReview || file.TypePropertyReview != null || file.ValueAudit != null || file.OpeningHostAudit) && _edits.Count > 0)
             throw new InvalidOperationException("이 전용 룰셋은 기존 변경 예정과 함께 진행할 수 없습니다. 변경을 먼저 적용·제외하거나 작업 파일로 보관하세요.");
         if (file.Spec?.RemoveOnly == true && _edits.Values.Any(e => e.DefinitionFix?.Action != SpecRulePlanner.ActionRemove || e.DefinitionFix.Removal == null))
             throw new InvalidOperationException("기존 변경 예정이 남아 있어 삭제 전용 룰셋으로 바꾸지 않았습니다. ‘변경 내용 확인’에서 기존 변경을 제외한 뒤 불러오세요.");
@@ -73,7 +74,7 @@ public partial class MainWindow
         CentralRebuildGrid.Visibility = ProjectTransferGrid.Visibility = Visibility.Collapsed; EditsGrid.Visibility = Visibility.Visible;
         CopyExpander.IsExpanded = file.ProjectParameterTransfer;
         TransferSourceHint.Visibility = file.ProjectParameterTransfer ? Visibility.Visible : Visibility.Collapsed;
-        EditActions.Visibility = file.ProjectParameterTransfer || file.ValueAudit != null ? Visibility.Collapsed : Visibility.Visible;
+        EditActions.Visibility = file.ProjectParameterTransfer || file.ValueAudit != null || file.OpeningHostAudit ? Visibility.Collapsed : Visibility.Visible;
         ReviewExplanation.Text = file.ValueAudit != null ? "중앙모델의 이름·매개변수·문자에서 일치 항목을 찾아 모델별 엑셀을 저장합니다. 중앙모델명을 클릭하면 상세 시트로 이동합니다." : file.GuardhouseRooms ? "파일명에 초소 또는 망루가 포함된 RVT의 룸을 정리합니다. 배치된 룸의 번호는 001로 설정하고 미배치 룸은 삭제 예정으로 표시합니다." : file.TypePropertyReview != null ? "룰셋에 지정된 유형명과 매개변수를 모델별 엑셀로 검토합니다." : file.RoomReview ? "ROOM 전체를 모델별 20열 엑셀로 저장합니다. RVT 값은 변경하지 않습니다." : file.ProjectParameterTransfer
             ? "기준 파일과 대상 파일을 확인합니다. 적용할 때 각 대상에서 Revit 기본 '프로젝트 표준 전송'을 실행하고 '프로젝트 매개변수'만 선택합니다."
             : file.RoomUse?.Finish != null ? "실명으로 용도·공간분류코드를 판정하고, 건물·층·실명이 대응하는 마감표에서 바닥·걸레받이·벽·천장 값을 가져옵니다. 변경 검토에서 원본 시트와 행을 확인하세요."
@@ -81,6 +82,8 @@ public partial class MainWindow
             : file.RoomUse?.SpaceClassification == true ? "실명으로 용도와 공간분류코드를 판정합니다. 각 필드의 기존 값·제안 값·근거를 확인한 뒤 저장하세요. 공간분류코드를 확정할 수 없는 룸은 기존 값을 유지합니다."
             : "아래 변경만 저장합니다. 기존 값과 바뀔 값을 확인한 뒤 ‘RVT에 저장’을 누르세요.";
         _loadedRulePath = sourcePath;
+        if (file.OpeningHostAudit)
+            ReviewExplanation.Text = "A 모델의 절단 경고와 호스트 참조가 없는 문·창을 엑셀로 저장합니다. 이름이 같은 분리 전 SA 원본을 함께 추가하면 대응 요소도 확인합니다.";
         RuleSummaryPanel.Visibility = Visibility.Collapsed;
         UpdatePending();
         StatusText.Text = file.ProjectParameterTransfer ? "기준 파일을 ‘다른 파일에서 값 가져오기’에서 고르고 ‘룰셋 변경 검토’를 누르세요." : _models.Count == 0 ? "룰셋 준비 완료. 이제 RVT 파일을 선택하세요." :
@@ -303,6 +306,7 @@ public partial class MainWindow
     public void PrepareRules(RuleSet file)
     {
         if (file.ValueAudit != null) throw new InvalidOperationException("‘값 검토 · 엑셀 저장’에서 새로 조회하세요.");
+        if (file.OpeningHostAudit) { PrepareOpeningHostAudit(file); return; }
         if (file.ProjectParameterTransfer) throw new InvalidOperationException("기준 파일을 고른 뒤 상단 ‘룰셋 변경 검토’를 누르세요.");
         if (_busy) throw new InvalidOperationException("진행 중인 파일 작업이 끝난 후 불러오세요.");
         if (_models.Any(m => m.Snapshot?.RequiresRequery == true)) throw new InvalidOperationException("실패한 파일의 원인을 확인하고 다시 조회한 뒤 룰셋을 불러오세요.");
@@ -409,6 +413,33 @@ public partial class MainWindow
         StatusText.Text = $"룰셋으로 {plan.Edits.Count:N0}개 변경을 준비했습니다. 기존 값과 바뀔 값을 확인하세요. 아직 저장하지 않았습니다.";
     }
     // 속성규격 검사 결과를 엑셀에서 열 수 있는 CSV로 남긴다. 모델은 바꾸지 않는다.
+    private void PrepareOpeningHostAudit(RuleSet file)
+    {
+        if (_busy || _sample || !ReferenceEquals(file, _loadedRules) || _edits.Count > 0)
+            throw new InvalidOperationException("호스트 절단 점검 룰셋을 다시 선택한 뒤 A 모델을 조회하세요.");
+        var candidates = OpeningHostTargets().ToList();
+        if (candidates.All(m => OpeningHostAudit.ModelName(m.Snapshot?.Title ?? m.Title).Role != "A"))
+            throw new InvalidOperationException("파일명의 공정 코드가 A인 건축 RVT를 등록하세요.");
+        if (!candidates.All(OpeningHostReadFinished))
+            throw new InvalidOperationException("호스트 절단 점검 룰셋을 선택한 상태에서 A·SA 파일을 조회하세요.");
+        var reports = OpeningHostAudit.Review(candidates.Select(m => new OpeningHostModel(m.Snapshot?.Title ?? m.Title,
+            m.Snapshot?.OpeningHosts, m.Status)).ToList());
+        var path = OpeningHostWorkbook.Save(_loadedRulePath, reports);
+        ShowRuleReport($"호스트 절단 점검 · A 모델 {reports.Count:N0}개\n" +
+            $"Revit 절단 경고 {reports.Sum(r => r.Warnings.Count):N0}개 · 호스트 참조 없는 문·창 {reports.Sum(r => r.Model.Data?.WithoutHost.Count ?? 0):N0}개\n" +
+            $"SA 원본에만 있는 구조벽 호스트 요소 {reports.Sum(r => r.Missing.Count):N0}개 · 미조회 {reports.Count(r => r.Model.Data == null):N0}개\n엑셀: {path}",
+            "호스트 절단 점검", path);
+    }
+
+    private IEnumerable<ModelItem> OpeningHostTargets() =>
+        _models.Where(m => OpeningHostAudit.ModelName(m.Snapshot?.Title ?? m.Title).Role is "A" or "SA");
+
+    private bool OpeningHostReportReady() => OpeningHostTargets().Any(m => OpeningHostAudit.ModelName(m.Snapshot?.Title ?? m.Title).Role == "A") &&
+        OpeningHostTargets().All(OpeningHostReadFinished);
+
+    private static bool OpeningHostReadFinished(ModelItem item) => item.ReadFailed ||
+        item.Snapshot is { RequiresRequery: false, Query.IncludeOpeningHostAudit: true, OpeningHosts: not null };
+
     private static (string Path, int Issues) SaveRoomReview(RuleSet file, string? source, IReadOnlyList<ModelSnapshot> snapshots)
     {
         var fields = file.RoomReviewFields;

@@ -94,6 +94,12 @@ internal static class Program
      State.Events.SequenceEqual(new[] { "open", "close" }), "중앙 값 검토는 분리 열기·닫기만 하고 로컬 생성이나 저장 없음: " + result.Message);
    r = Setup(true, true); r.Operation = "조회"; r.Query = valueAudit; result = Run(r);
    Check(!result.Success && !State.Events.Contains("open"), "값 검토에 쓰기 요청이 섞이면 모델 열기 전 차단");
+   var openingAudit = new QueryPlan { IncludeOpeningHostAudit = true };
+   r = Setup(true); State.Info.CentralPath = ""; r.Operation = "조회"; r.Query = openingAudit; r.Edits.Clear(); result = Run(r);
+   Check(result.Success && result.Snapshot!.OpeningHosts != null && result.Snapshot.CentralPath == "" &&
+     State.Events.SequenceEqual(new[] { "open", "close" }), "호스트 점검은 기존 중앙 경로 없이 선택한 사본을 분리 조회하고 저장 없이 닫음");
+   r = Setup(); r.Operation = "조회"; r.Query = openingAudit; result = Run(r);
+   Check(!result.Success && !State.Events.Contains("open"), "호스트 점검에 RVT 편집 요청이 섞이면 파일 열기 전 차단");
    r = Setup(); r.Operation = "조회"; r.Query = new(); result = Run(r);
    Check(!result.Success && !State.Events.Contains("open"), "잘못된 선택 조회는 파일 열기 전 차단");
    r = Setup(); r.Query = new() { Scopes = ["유형"], Names = ["업체명"] }; result = Run(r);

@@ -31,6 +31,7 @@ internal static class Program
             RoomReviewTests.Run(Check, Reject);
             TypePropertyReviewTests.Run(Check, Reject);
             ValueAuditTests.Run(Check, Reject);
+            OpeningHostAuditTests.Run(Check, Reject);
             TransferTempCleanupTests.Run(Check);
             SpecRuleTests.Run(Check, Reject);
             SpecRemoveOnlyTests.Run(Check, Reject);

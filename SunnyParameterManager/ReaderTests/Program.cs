@@ -203,6 +203,7 @@ Check(auditSnapshot.MaterialAuditItems!.Any(x => x.Issue == "KAC- 이외 재료"
 Check(auditSnapshot.MaterialAuditItems!.All(x => x.TypeName != unusedAuditType.Name), "배치되지 않은 유형 제외");
 Check(auditSnapshot.MaterialAuditItems!.All(x => x.Material != "KAC-외장"), "정상 KAC 재료는 보고 제외");
 CleanupTests.Run(Check);
+OpeningHostReaderTests.Run(Check);
 TypeCodeReaderTests.Run(Check);
 GroupTests.Run(Check);
 var typeReviewDoc = new Document { ProjectInformation = new ProjectInfo(), IsWorkshared = true };

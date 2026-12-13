@@ -10,6 +10,7 @@ public partial class MainWindow
     {
         if (_loadedRules?.ValueAudit != null) return;
         if (_loadedRules?.ProjectParameterTransfer == true) { await ApplyProjectParameterTransfer(); return; }
+        if (_loadedRules?.OpeningHostAudit == true) return;
         if (_loadedRules?.RebuildCentral == true) { await ApplyCentralRebuild(); return; }
         if (_busy || _sample || _additionalRules.Count > 0 && !_batchReviewed || _loadedRules?.MaterialAudit == true || _loadedRules?.ProjectBasePointAudit == true || _loadedRules?.RoomReview == true || _loadedRules?.TypePropertyReview != null || _edits.Count == 0) return;
         if (_worker.NeedsAttention) return;

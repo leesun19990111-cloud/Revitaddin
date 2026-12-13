@@ -50,6 +50,9 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
             if (!source.EndsWith(".rvt", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("RVT 파일만 선택하세요.");
             Step("파일 기본정보·저장 상태 확인");
             var auditQuery = req.Query?.ValueAudit;
+            var openingAudit = req.Query?.IncludeOpeningHostAudit == true;
+            if (openingAudit && req.Edits.Count != 0)
+                throw new InvalidOperationException("호스트 절단 점검에는 모델 변경을 포함할 수 없습니다.");
             if (auditQuery != null)
             {
                 if (req.Edits.Count != 0) throw new InvalidOperationException("값 검토 요청에 모델 변경이 포함되어 있습니다.");
@@ -61,7 +64,7 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
             var rebuildQuery = req.Query?.IncludeCentralRebuild == true;
             var rebuildKind = rebuildQuery ? CentralRebuildSourceKind(source, info) : "";
             var central = "";
-            if (info.IsWorkshared)
+            if (info.IsWorkshared && !openingAudit)
             {
                 if (rebuildQuery) central = info.CentralPath ?? "";
                 else
@@ -81,7 +84,7 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
             var isCentral = rebuildQuery ? rebuildKind == "중앙" : info.IsWorkshared && string.Equals(source, central, StringComparison.OrdinalIgnoreCase);
             if (auditQuery != null && info.IsWorkshared && !isCentral)
                 throw new InvalidOperationException("최신 중앙 원본을 확인할 수 없습니다. 실제 중앙 RVT를 선택하세요.");
-            if (!rebuildQuery && info.IsWorkshared && !isCentral && !string.Equals(info.Username, app.Username, StringComparison.OrdinalIgnoreCase))
+            if (!rebuildQuery && !openingAudit && info.IsWorkshared && !isCentral && !string.Equals(info.Username, app.Username, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException($"다른 사용자의 로컬 파일입니다. 원래 중앙파일을 선택하세요.\n파일 사용자: {info.Username} / 현재 Revit 사용자: {app.Username}\n중앙 경로: {central}\n보관용 복사본·스캔 전 파일을 현재 중앙으로 추정하지 않습니다. 사용자 이름을 바꾸어 우회하지 마세요.");
             if (modifying && info.IsWorkshared && !isCentral && !req.LocalChangesConfirmed)
                 throw new InvalidOperationException("기존 로컬의 미동기화 작업까지 중앙에 포함된다는 확인이 필요합니다.");
@@ -118,13 +121,13 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
             }
             result.RecoveryPath = openPath;
             Step("모델 열기");
-            bool detach = (rebuildQuery || auditQuery != null) && info.IsWorkshared;
+            bool detach = (rebuildQuery || auditQuery != null || openingAudit) && info.IsWorkshared;
             using var options = new OpenOptions { DetachFromCentralOption = detach
                 ? DetachFromCentralOption.DetachAndPreserveWorksets : DetachFromCentralOption.DoNotDetach };
             if (info.IsWorkshared) options.SetOpenWorksetsConfiguration(new WorksetConfiguration(WorksetConfigurationOption.OpenAllWorksets));
             doc = app.OpenDocumentFile(ModelPathUtils.ConvertUserVisiblePathToModelPath(openPath), options);
             Step("모델 식별 및 중앙 연결 확인");
-            if (doc.IsFamilyDocument || doc.IsLinked || auditQuery == null && doc.IsReadOnly || !detach && doc.IsDetached)
+            if (doc.IsFamilyDocument || doc.IsLinked || auditQuery == null && !openingAudit && doc.IsReadOnly || !detach && doc.IsDetached)
                 throw new InvalidOperationException("일반 프로젝트 원본만 지원합니다. 패밀리·링크·분리·읽기 전용 문서는 처리하지 않습니다.");
             if (doc.IsWorkshared != info.IsWorkshared) throw new InvalidOperationException("파일의 작업공유 상태가 달라졌습니다.");
             if (detach && !doc.IsDetached)
@@ -138,7 +141,8 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
             var identity = rebuildQuery ? CentralRebuildPlanner.Identity(creationId, source) :
                 "파일-v2/" + creationId.ToString("D") + "/" + (doc.IsWorkshared ? "중앙:" + central.ToUpperInvariant() : "일반");
             var metadata = new ModelSnapshot { Path = req.Path, CanonicalPath = source, Title = Path.GetFileNameWithoutExtension(source),
-                CentralPath = central, Kind = rebuildQuery ? rebuildKind : isCentral ? "중앙" : doc.IsWorkshared ? "로컬" : "일반", Identity = identity };
+                CentralPath = central, Kind = rebuildQuery ? rebuildKind : isCentral ? "중앙" :
+                    doc.IsWorkshared ? openingAudit ? "작업공유" : "로컬" : "일반", Identity = identity };
             if (req.Operation == "링크 검사")
             {
                 Step("링크·가져오기와 삭제 영향 검사 — 원본 저장 안 함");
@@ -162,6 +166,12 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
                     metadata.Query = req.Query;
                     metadata.ValueAudit = ValueAuditReader.Read(doc, source, auditQuery, Step);
                 }
+                else if (openingAudit)
+                {
+                    Step("절단 경고·호스트 참조 읽기");
+                    metadata.Query = req.Query;
+                    metadata.OpeningHosts = OpeningHostReader.Read(doc, metadata.Title);
+                }
                 else
                 {
                     Step("매개변수 읽기");
@@ -176,6 +186,7 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
                 result.Success = true;
                 result.Message = metadata.CentralRebuild != null ? "선택한 RVT를 새 중앙으로 만들 수 있는지 검토했습니다. 원본을 저장하지 않았습니다." :
                     metadata.ValueAudit is { } values ? $"값 검토 {values.Hits.Count:N0}건 · 확인 필요 {values.Issues.Count:N0}개 범위" :
+                    metadata.OpeningHosts is { } hosts ? $"절단 경고 {hosts.Warnings.Count:N0}개 · 호스트 참조 없는 문·창 {hosts.WithoutHost.Count:N0}개 · SA 원본 후보 {hosts.OnStructuralWall.Count:N0}개" :
                     metadata.ProjectBasePointAudit is { } point ? $"프로젝트 기준점 점검: {point.Status}. 원본을 저장하지 않았습니다." :
                     metadata.TypePropertyReview is { } review ? $"대상 유형 {review.Types.Count:N0}개를 조회했습니다." :
                     metadata.MaterialAuditItems is { } audit ? $"재료 점검 {audit.Count:N0}건을 읽었습니다. 원본을 저장하지 않았습니다." :
