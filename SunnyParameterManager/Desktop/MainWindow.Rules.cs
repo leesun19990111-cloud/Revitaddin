@@ -416,14 +416,24 @@ public partial class MainWindow
     private void PrepareOpeningHostAudit(RuleSet file)
     {
         if (_busy || _sample || !ReferenceEquals(file, _loadedRules) || _edits.Count > 0)
-            throw new InvalidOperationException("호스트 절단 점검 룰셋을 다시 선택한 뒤 A 모델을 조회하세요.");
+            throw new InvalidOperationException("호스트 절단 점검 룰셋을 다시 선택한 뒤 분리 파일을 조회하세요.");
         var candidates = OpeningHostTargets().ToList();
-        if (candidates.All(m => OpeningHostAudit.ModelName(m.Snapshot?.Title ?? m.Title).Role != "A"))
-            throw new InvalidOperationException("파일명의 공정 코드가 A인 건축 RVT를 등록하세요.");
+        if (!candidates.Any(IsOpeningDestination))
+            throw new InvalidOperationException("파일명에 A 또는 EX 공정 코드가 있는 분리 RVT를 등록하세요.");
         if (!candidates.All(OpeningHostReadFinished))
-            throw new InvalidOperationException("호스트 절단 점검 룰셋을 선택한 상태에서 A·SA 파일을 조회하세요.");
-        var reports = OpeningHostAudit.Review(candidates.Select(m => new OpeningHostModel(m.Snapshot?.Title ?? m.Title,
-            m.Snapshot?.OpeningHosts, m.Status)).ToList());
+            throw new InvalidOperationException("호스트 절단 점검 룰셋을 선택한 상태에서 필요한 RVT를 다시 조회하세요.");
+        var models = candidates.Select(m => new OpeningHostModel(m.Snapshot?.Title ?? m.Title,
+            m.ReadFailed ? null : m.Snapshot?.OpeningHosts, m.Status)).ToList();
+        if (file.OpeningSplit is { } settings)
+        {
+            var split = OpeningSplitAudit.Review(models, settings);
+            var output = OpeningHostWorkbook.SaveSplit(_loadedRulePath, split);
+            ShowRuleReport($"분리 모델 호스트 절단 점검 · A·EX 모델 {split.Count:N0}개\n" +
+                $"구조벽 위치·형상 검사 {split.Sum(r => r.Probed):N0}쌍 · 확인 항목 {split.Sum(r => r.Findings.Count):N0}행\n엑셀: {output}",
+                "호스트 절단 점검", output);
+            return;
+        }
+        var reports = OpeningHostAudit.Review(models);
         var path = OpeningHostWorkbook.Save(_loadedRulePath, reports);
         ShowRuleReport($"호스트 절단 점검 · A 모델 {reports.Count:N0}개\n" +
             $"Revit 절단 경고 {reports.Sum(r => r.Warnings.Count):N0}개 · 호스트 참조 없는 문·창 {reports.Sum(r => r.Model.Data?.WithoutHost.Count ?? 0):N0}개\n" +
@@ -432,13 +442,20 @@ public partial class MainWindow
     }
 
     private IEnumerable<ModelItem> OpeningHostTargets() =>
-        _models.Where(m => OpeningHostAudit.ModelName(m.Snapshot?.Title ?? m.Title).Role is "A" or "SA");
+        _models.Where(m => OpeningHostAudit.ModelName(m.Snapshot?.Title ?? m.Title).Role switch
+        {
+            "A" or "SA" => true,
+            "EX" or "S" => _loadedRules?.OpeningSplit != null,
+            _ => false
+        });
 
-    private bool OpeningHostReportReady() => OpeningHostTargets().Any(m => OpeningHostAudit.ModelName(m.Snapshot?.Title ?? m.Title).Role == "A") &&
+    private static bool IsOpeningDestination(ModelItem m) => OpeningHostAudit.ModelName(m.Snapshot?.Title ?? m.Title).Role is "A" or "EX";
+
+    private bool OpeningHostReportReady() => OpeningHostTargets().Any(IsOpeningDestination) &&
         OpeningHostTargets().All(OpeningHostReadFinished);
 
-    private static bool OpeningHostReadFinished(ModelItem item) => item.ReadFailed ||
-        item.Snapshot is { RequiresRequery: false, Query.IncludeOpeningHostAudit: true, OpeningHosts: not null };
+    private bool OpeningHostReadFinished(ModelItem item) => item.ReadFailed ||
+        item.Snapshot is { RequiresRequery: false } snapshot && _selectedRuleQuery?.CanReview(snapshot) == true;
 
     private static (string Path, int Issues) SaveRoomReview(RuleSet file, string? source, IReadOnlyList<ModelSnapshot> snapshots)
     {

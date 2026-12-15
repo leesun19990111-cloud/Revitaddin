@@ -36,6 +36,8 @@ public sealed class RuleSet
     public bool GuardhouseRooms { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool OpeningHostAudit { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OpeningSplitSettings? OpeningSplit { get; set; }
 }
 
 public sealed class ParameterRule
@@ -162,6 +164,9 @@ public static class RulePlanner
         if (file == null || !Enum.IsDefined(expected) || file.GetKind() != expected || string.IsNullOrWhiteSpace(file.Name) ||
             (expected == RuleKind.ParameterValues ? file.Rules?.Count is not (>= 1 and <= 500) : file.Rules?.Count != 0))
             throw new InvalidOperationException("룰셋 버전과 이름을 확인하세요. 일반 입력은 1~500개 규칙이 필요하며 전용 룰셋은 일반 규칙과 함께 사용할 수 없습니다.");
+        if (file.OpeningSplit != null && expected != RuleKind.OpeningHostAudit)
+            throw new InvalidOperationException("분리 모델 설정은 호스트 절단 점검에서만 사용할 수 있습니다.");
+        file.OpeningSplit?.Validate();
 
         (RuleKind Kind, bool Active)[] profiles =
         [

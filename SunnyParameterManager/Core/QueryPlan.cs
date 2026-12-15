@@ -26,11 +26,16 @@ public sealed class QueryPlan
     public ValueAuditProfile? ValueAudit { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool IncludeOpeningHostAudit { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OpeningSplitSettings? OpeningSplit { get; set; }
     // 이전 Room 조회에는 Revit 고유 이름이 없으므로 새 보고서에 재사용하지 않는다.
     public int RoomIdentityVersion { get; set; }
 
     public void Validate()
     {
+        if (OpeningSplit != null && !IncludeOpeningHostAudit)
+            throw new InvalidOperationException("분리 모델 설정은 호스트 절단 점검에서만 사용할 수 있습니다.");
+        OpeningSplit?.Validate();
         if (ValueAudit != null || IncludeOpeningHostAudit)
         {
             if (Version != 1 || Scopes?.Count != 0 || Names?.Count != 0 || Keys?.Count != 0 ||
@@ -87,7 +92,8 @@ public sealed class QueryPlan
         // 이전 조회 파일의 전용 조회 범위는 새 설정을 충족한다고 추정하지 않는다.
         if (IncludeTypePropertyReview && TypeReview == null) return false;
         Validate();
-        if (ValueAudit != null || required.ValueAudit != null || IncludeOpeningHostAudit != required.IncludeOpeningHostAudit)
+        if (ValueAudit != null || required.ValueAudit != null || IncludeOpeningHostAudit != required.IncludeOpeningHostAudit ||
+            !Equals(OpeningSplit, required.OpeningSplit))
             return false;
         return (!required.IncludeLibraryCodeRename || IncludeLibraryCodeRename)
             && IncludeTypePropertyReview == required.IncludeTypePropertyReview
@@ -100,7 +106,7 @@ public sealed class QueryPlan
         RulePlanner.Validate(rules);
         var kind = rules.GetKind();
         if (kind == RuleKind.ValueAudit) return new QueryPlan { ValueAudit = rules.ValueAudit };
-        if (kind == RuleKind.OpeningHostAudit) return new QueryPlan { IncludeOpeningHostAudit = true };
+        if (kind == RuleKind.OpeningHostAudit) return new QueryPlan { IncludeOpeningHostAudit = true, OpeningSplit = rules.OpeningSplit };
         if (kind == RuleKind.ProjectParameterTransfer) return ProjectParameterTransfer.DefinitionQuery();
         QueryPlan plan = kind switch
         {
@@ -205,7 +211,8 @@ public sealed class QueryPlan
         (model.Query?.Covers(this) ?? !(IncludeCleanup || IncludeLibraryCodeRename || IncludeTypeCodeFix)) &&
         (RoomIdentityVersion == 0 || model.RoomIdentityVersion >= RoomIdentityVersion) &&
         (!IncludeDefinitions || model.Definitions != null) &&
-        (!IncludeOpeningHostAudit || model.Query?.IncludeOpeningHostAudit == true && model.OpeningHosts != null) &&
+        (!IncludeOpeningHostAudit || model.Query?.IncludeOpeningHostAudit == true && model.OpeningHosts != null &&
+            (OpeningSplit == null || model.OpeningHosts.HasSplitData)) &&
         (!IncludeMaterialAudit || model.MaterialAuditItems != null) &&
         (!IncludeTypePropertyReview || model.Query?.TypeReview != null &&
             model.TypePropertyReview?.FormatVersion == TypePropertyReviewSnapshot.CurrentFormatVersion) &&

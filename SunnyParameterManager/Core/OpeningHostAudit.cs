@@ -3,7 +3,8 @@ using System.Text.RegularExpressions;
 namespace SunnyParameterManager.Core;
 
 public sealed record OpeningHostElement(string ElementId, string UniqueId, string Category, string Family,
-    string Type, string Mark, string Level, string HostId, string HostType, string Placement = "", string ParentId = "");
+    string Type, string Mark, string Level, string HostId, string HostType, string Placement = "", string ParentId = "",
+    string Workset = "", string HostUniqueId = "");
 
 public sealed record OpeningHostWarning(OpeningHostElement Element, string Description);
 
@@ -13,6 +14,10 @@ public sealed class OpeningHostSnapshot
     public List<OpeningHostElement> WithoutHost { get; set; } = [];
     public List<string> InstanceIds { get; set; } = [];
     public List<OpeningHostElement> OnStructuralWall { get; set; } = [];
+    public bool HasSplitData { get; set; }
+    public List<OpeningFootprint> Footprints { get; set; } = [];
+    public List<OpeningWallSolid> StructuralWalls { get; set; } = [];
+    public string CoordinateIssue { get; set; } = "";
 }
 
 public sealed record OpeningHostModel(string Name, OpeningHostSnapshot? Data, string Status = "");
@@ -51,7 +56,7 @@ public static partial class OpeningHostAudit
         return reports;
     }
 
-    [GeneratedRegex(@"\A(?<stem>.+)[-_](?<role>SA|A)(?<suffix>(?:[\s_.(-].*)?)\z",
+    [GeneratedRegex(@"\A(?<stem>.+)[-_](?<role>SA|EX|A|S)(?<suffix>(?:[\s_.(-].*)?)\z",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ModelRole();
 }

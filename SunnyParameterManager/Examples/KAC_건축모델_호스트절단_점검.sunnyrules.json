@@ -1,5 +1,11 @@
 {
   "Version": 17,
-  "Name": "KAC 건축 모델 호스트·절단 점검",
-  "OpeningHostAudit": true
+  "Name": "KAC 분리 모델 호스트·절단 점검",
+  "OpeningHostAudit": true,
+  "OpeningSplit": {
+    "ArchitectureWorkset": "01_건축",
+    "ExteriorWorkset": "00_외장",
+    "StructureWorkset": "02_구조",
+    "ToleranceMm": 50
+  }
 }

@@ -14,3 +14,8 @@ internal static class OpeningHostReader
 {
     internal static OpeningHostSnapshot Read(Document doc, string modelName) => new();
 }
+
+internal static class OpeningSplitReader
+{
+    internal static OpeningHostSnapshot Read(Document doc, string modelName, OpeningSplitSettings settings) => new() { HasSplitData = true };
+}

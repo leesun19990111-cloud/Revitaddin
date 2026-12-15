@@ -170,7 +170,9 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
                 {
                     Step("절단 경고·호스트 참조 읽기");
                     metadata.Query = req.Query;
-                    metadata.OpeningHosts = OpeningHostReader.Read(doc, metadata.Title);
+                    metadata.OpeningHosts = req.Query?.OpeningSplit is { } split
+                        ? OpeningSplitReader.Read(doc, metadata.Title, split)
+                        : OpeningHostReader.Read(doc, metadata.Title);
                 }
                 else
                 {
@@ -186,6 +188,7 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
                 result.Success = true;
                 result.Message = metadata.CentralRebuild != null ? "선택한 RVT를 새 중앙으로 만들 수 있는지 검토했습니다. 원본을 저장하지 않았습니다." :
                     metadata.ValueAudit is { } values ? $"값 검토 {values.Hits.Count:N0}건 · 확인 필요 {values.Issues.Count:N0}개 범위" :
+                    metadata.OpeningHosts is { HasSplitData: true } splitHosts ? $"문·창·커튼월 {splitHosts.Footprints.Count:N0}개 · 구조벽 {splitHosts.StructuralWalls.Count:N0}개" :
                     metadata.OpeningHosts is { } hosts ? $"절단 경고 {hosts.Warnings.Count:N0}개 · 호스트 참조 없는 문·창 {hosts.WithoutHost.Count:N0}개 · SA 원본 후보 {hosts.OnStructuralWall.Count:N0}개" :
                     metadata.ProjectBasePointAudit is { } point ? $"프로젝트 기준점 점검: {point.Status}. 원본을 저장하지 않았습니다." :
                     metadata.TypePropertyReview is { } review ? $"대상 유형 {review.Types.Count:N0}개를 조회했습니다." :
