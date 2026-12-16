@@ -36,6 +36,171 @@ internal static class KacRuleTests
         check(Plan(Rows("KAC-S-CL1210")).Edits.Count == 6, "유형명 코드로 끝나는 경우");
         check(Plan(Rows("KAC-A-FA1100_차양")).Edits.Any(e => e.Value == "IfcShadingDevice") && Plan(Rows("KAC-A-FA2100_사인")).Edits.Any(e => e.Value == "IfcFurniture"), "FA 숫자 분류별 IFC 구분");
         check(Plan(Rows("KAC-A-CL9999_미등록")).Edits.Count == 4, "미등록 세부코드는 분류값 유지");
+        var fillOnly = File();
+        fillOnly.Kac!.FillMissingOnly = true;
+        fillOnly.Kac.ReportUnfilled = true;
+        fillOnly.Kac.NormalizeFloorName = true;
+        fillOnly.Kac.UseNearestClassification = true;
+        fillOnly.Kac.Classification.Add(new() { Code = "FN9900", Kbims = "E81", Procurement = "EME" });
+        fillOnly.Kac.Ifc.Add(new() { Prefix = "FN", Value = "IfcFurnishingElement", Source = "표!E27" });
+        fillOnly.Kac.Buildings = [new() { Airport = "CJU", Name = "구관제탑", ManagementCode = "CJU1A002", Ownership = "1", SourceRow = 82 }];
+        var rename = RulePlanner.Parse("""{"Version":16,"Name":"PX 코드 변경","LibraryCodeRename":{"SourcePrefix":"PX","TargetCode":"FN9910"}}""");
+        var renameRows = Rows("KAC-A-PX517101_ND-960x1460", "CJU-1A002-1-구관제탑-SA.rvt");
+        renameRows[0].Raw = renameRows[0].Display = "";
+        renameRows[1].Raw = renameRows[1].Display = "기존 검수값";
+        renameRows[2].Raw = renameRows[2].Display = "   ";
+        renameRows[3].Raw = renameRows[3].Display = "ND";
+        renameRows[4].Raw = renameRows[4].Display = "";
+        renameRows[4].BlockReason = "다른 사용자가 소유";
+        var floor = new ParameterRow
+        {
+            ModelPath = renameRows[0].ModelPath, OwnerId = "owner", TypeName = renameRows[0].TypeName,
+            Scope = "유형", Name = "층", ParameterKey = "floor", HasValue = true, Raw = "GL+6300_지상2층", Display = "GL+6300_지상2층",
+            Storage = "String", Editor = "텍스트", DataType = "autodesk.spec:spec.string-2.0.0"
+        };
+        var building = new ParameterRow
+        {
+            ModelPath = renameRows[0].ModelPath, OwnerId = "project", Scope = "프로젝트 정보", Name = "건축물번호", ParameterKey = "building",
+            HasValue = true, Raw = "기존번호", Display = "기존번호", Storage = "String", Editor = "텍스트", DataType = "autodesk.spec:spec.string-2.0.0"
+        };
+        const string fileNumberRule = """
+            {"Version":2,"Name":"파일명 건축물번호와 제작정보","Kac":{
+            "ManufacturerInfo":"KAC-v1.0","Company":"ND","MaterialPolicy":"외측-상단-천장하단-단일재료",
+            "UnresolvedPolicy":"기존값유지-확인필요","SelectedFields":["제작정보"],"InstanceFields":["제작정보"],
+            "BuildingNumberFromFileName":true}}
+            """;
+        var fileNumber = RulePlanner.Parse(fileNumberRule);
+        var fileNumberQuery = QueryPlan.FromRules(fileNumber);
+        check(fileNumberQuery.Names.ToHashSet().SetEquals(["건축물번호", "제작정보"]) &&
+            fileNumberQuery.Scopes.Contains("프로젝트 정보") && !fileNumberQuery.IncludeOuterMaterial,
+            "파일번호·제작정보 룰셋 전용 조회");
+        var fileNumberRows = Rows(path: building.ModelPath);
+        var buildPlan = Plan([.. fileNumberRows, building], fileNumber);
+        var numberEdit = buildPlan.Edits.Single(e => e.Field == "건축물번호");
+        check(buildPlan.Edits.Count == 2 && numberEdit.Value == "1A002-1" && numberEdit.BuildingNumberFromFileName &&
+            buildPlan.Edits.Single(e => e.Field == "제작정보").Value == "KAC-v1.0" && building.Raw == "기존번호",
+            "엑셀 표 없이 파일번호와 제작정보만 기존값 교체로 검토");
+        var previousCentralPath = building.ProjectCentralPath;
+        building.ProjectCentralPath = @"Z:\BIM\mwx_1d005-0-관리동-SP.rvt";
+        var centralEdit = Plan([building], fileNumber).Edits.Single();
+        check(centralEdit.Value == "1D005-0", "로컬 이름보다 중앙파일명 우선, 0과 소문자 처리");
+        SpaceRulePlanner.VerifySavedBuildingPlan(centralEdit, building.ProjectCentralPath);
+        reject(() => SpaceRulePlanner.VerifySavedBuildingPlan(centralEdit, @"Z:\BIM\MWX-1D006-0-관리동-SP.rvt"),
+            "적용 전 모델명의 번호 변경을 발견하면 중단");
+        foreach (var invalid in new[] { "PUS-1A001-10-관제탑-SA.rvt", "PUS-11A001-1-SA.rvt", "GMP-1A001-1-SA.rvt", "복사_CJU-1A001-1-SA.rvt" })
+        {
+            building.ProjectCentralPath = invalid;
+            var invalidPlan = Plan([building], fileNumber);
+            check(invalidPlan.Edits.Count == 0 && invalidPlan.Notes.Any(note => note.Contains("확인 필요")), "파일번호 형식 밖은 기존값 유지 " + invalid);
+            reject(() => SpaceRulePlanner.VerifySavedBuildingPlan(centralEdit, invalid), "적용 시 형식 밖 파일명의 저장된 계획 거부");
+        }
+        building.ProjectCentralPath = previousCentralPath;
+        const string procurementField = "조달청표준공사코드";
+        var selective = File();
+        selective.Kac!.BuildingNumberFromFileName = true;
+        selective.Kac.SelectedFields = ["제작정보", procurementField];
+        selective.Kac.InstanceFields = ["제작정보"];
+        selective.Kac.FillMissingFields = [procurementField];
+        var selectiveRule = RulePlanner.Parse(JsonSerializer.Serialize(selective));
+        var selectiveRows = Rows(path: building.ModelPath);
+        var procurement = selectiveRows.Single(row => row.Name == procurementField);
+        foreach (var existing in new[] { "검토 완료 코드", "ND" })
+        {
+            procurement.Raw = procurement.Display = existing;
+            var kept = Plan([.. selectiveRows, building], selectiveRule);
+            check(kept.Edits.Count == 2 && kept.Edits.Any(edit => edit.Field == "제작정보" && edit.Value == "KAC-v1.0") &&
+                kept.Edits.Any(edit => edit.Field == "건축물번호" && edit.Value == "1A002-1") &&
+                kept.Edits.All(edit => edit.Field != procurementField), "공란 전용 공사코드는 " + existing + " 보존, 건축물번호·제작정보 변경 가능");
+        }
+        procurement.Raw = procurement.Display = "  ";
+        var filled = Plan([.. selectiveRows, building], selectiveRule).Edits.Single(edit => edit.Field == procurementField);
+        check(filled.Value == "AEA110" && filled.Reason.Contains("시트!H100"), "공백뿐인 유형의 공사코드는 기준표와 출처로 보완");
+        foreach (var row in selectiveRows) row.TypeName = "KAC-S-CL9999_미등록";
+        check(Plan(selectiveRows, selectiveRule).Edits.All(edit => edit.Field != procurementField), "기준표에 없는 유형은 공사코드 추측 금지");
+        selective.Kac.FillMissingFields = ["재료명"];
+        reject(() => RulePlanner.Parse(JsonSerializer.Serialize(selective)), "선택하지 않은 매개변수의 공란 전용 조건 거부");
+        var hierarchy = File();
+        hierarchy.Kac!.SelectedFields = ["KBIMS-부위코드", procurementField];
+        hierarchy.Kac.FillMissingFields = [.. hierarchy.Kac.SelectedFields];
+        hierarchy.Kac.UseParentClassification = true;
+        hierarchy.Kac.UseNearestClassification = true;
+        hierarchy.Kac.MissingClassificationValue = "ND";
+        hierarchy.Kac.Classification = [
+            new() { Code = "WA8820", Kbims = "E24" },
+            new() { Code = "WA8800", Procurement = "AOL" },
+            new() { Code = "WA8000", Kbims = "E2", Procurement = "AOD" },
+            new() { Code = "WA8821", Kbims = "E243", Procurement = "AOE140" },
+            new() { Code = "RF8000", Kbims = "E26", Procurement = "AOD" },
+            new() { Code = "AN0000" }
+        ];
+        RulePlan Inherited(string type)
+        {
+            var pendingRows = Rows(type);
+            foreach (var pendingRow in pendingRows) pendingRow.Raw = pendingRow.Display = "";
+            return Plan(pendingRows, hierarchy);
+        }
+        var parentPlan = Inherited("KAC-A-WA8825_벽");
+        check(parentPlan.Edits.Single(edit => edit.Field == "KBIMS-부위코드").Reason.Contains("상위 분류 WA8820") &&
+            parentPlan.Edits.Single(edit => edit.Field == procurementField).Reason.Contains("상위 분류 WA8800"),
+            "정확 코드 미등록 시 십·백 단위로 두 기준을 독립 검색");
+        check(Inherited("KAC-A-WA8820_벽").Edits.Single(edit => edit.Field == "KBIMS-부위코드").Value == "E24" &&
+            Inherited("KAC-A-RF8820_지붕").Edits.All(edit => edit.Reason.Contains("상위 분류 RF8000")),
+            "정확 값 우선, 8820 → 8800 → 8000 순서");
+        check(Inherited("KAC-A-WA8880_벽").Edits.Single(edit => edit.Field == "KBIMS-부위코드").Value == "E2" &&
+            Inherited("KAC-A-RF1234_지붕").Edits.All(edit => edit.Reason.Contains("같은 분류 최근접 RF8000")),
+            "가까운 이웃보다 상위 분류를 우선하며 최후에 같은 분류 내 최근접 검색");
+        var unknownClassification = Inherited("KAC-A-AN0000_기준 없음");
+        check(unknownClassification.Edits.Count == 2 && unknownClassification.Edits.All(edit => edit.Value == "ND") &&
+            unknownClassification.Notes.Count(note => note.Contains("기준값을 확인할 수 없습니다.")) == 2,
+            "분류 전체에 기준값이 없으면 ND로 제안하고 항목별 근거 기록");
+        ParameterRow NameRow(string id, string raw, string key, string group) => new()
+        {
+            ModelPath = renameRows[0].ModelPath, OwnerId = id, ParameterKey = key, Raw = raw, Display = raw,
+            Name = key == LibraryCodeRenames.TypeKey ? "유형명" : "패밀리명", LibraryNameGroup = group
+        };
+        var typeName = NameRow("owner", renameRows[0].TypeName, LibraryCodeRenames.TypeKey, "symbol:family");
+        var familyName = NameRow("family", "KAC-PX517101_대변기 칸막이", LibraryCodeRenames.FamilyKey, "family");
+        var unrelated = NameRow("unrelated", "APX9100_PX91001T", LibraryCodeRenames.FamilyKey, "family");
+        var single = RulePlanner.Plan(rename, [typeName, familyName, unrelated], [], false);
+        check(single.Edits.Select(e => e.Value).ToHashSet().SetEquals(["KAC-A-FN9910_ND-960x1460", "KAC-FN9910_대변기 칸막이"]),
+            "패밀리와 유형의 독립 PX 4~6자리 코드만 교체");
+        var target = NameRow("collision", "KAC-A-FN9910_ND-960x1460", LibraryCodeRenames.TypeKey, "symbol:family");
+        check(RulePlanner.Plan(rename, [typeName, target], [], false).Edits.Count == 0, "기존 대상 유형명 중복 제외");
+        target = NameRow("collision", "KAC-A-PX9100_ND-960x1460", LibraryCodeRenames.TypeKey, "symbol:family");
+        check(RulePlanner.Plan(rename, [typeName, target], [], false).Edits.Count == 0, "두 원본이 같은 이름을 만들면 둘 다 제외");
+        var combined = RuleBatch.Plan([fillOnly, rename], [.. renameRows, floor, building, typeName, familyName], [], false);
+        check(combined.Edits.Count == 4 && combined.Edits.Any(e => e.Value == "IfcFurnishingElement") &&
+            combined.Edits.Any(e => e.Value == "E81" && e.ExpectedLibraryTypeName == "KAC-A-FN9910_ND-960x1460"),
+            "룰셋 선택 순서와 상관없이 새 코드로 공란 IFC 및 KBIMS 계산");
+        check(combined.Edits.All(e => e.Field is not ("제작정보" or "조달청표준공사코드" or "층" or "건축물번호")),
+            "검수값·ND·원래 층 표기·건축물번호 보존");
+        check(combined.KacBlankReports.Values.SelectMany(x => x).Any(x => x.Field == "재료명" && !x.Planned) &&
+            combined.KacBlankReports.Values.SelectMany(x => x).All(x => x.Field != "건축물번호" && x.Field != "층"),
+            "채우지 못한 재료명만 공란 사유에 기록");
+        floor.Raw = floor.Display = "";
+        check(RulePlanner.Plan(fillOnly, [.. Rows(), floor, building], [], false).KacBlankReports.Values
+            .SelectMany(x => x).Any(x => x.Field == "층" && !x.Planned), "빈 층은 근거 부족으로 보고");
+        var combinedQuery = RuleBatch.Query([rename, fillOnly]);
+        check(combinedQuery.IncludeLibraryCodeRename && combinedQuery.IncludeOuterMaterial &&
+            combinedQuery.Covers(QueryPlan.FromRules(rename)) && combinedQuery.Covers(QueryPlan.FromRules(fillOnly)), "두 룰셋이 같은 조회를 공유");
+        reject(() => QueryPlan.RequireCoverage([new() { Path = "A" }], rename), "패밀리명 조회 없는 기존 스냅샷 재사용 금지");
+        var nearest = File();
+        nearest.Kac!.UseNearestClassification = true;
+        nearest.Kac.Classification.AddRange([
+            new() { Code = "CL1220", Kbims = "E22", Procurement = "AEA122", KbimsSource = "시트!I120", ProcurementSource = "시트!H120" },
+            new() { Code = "CL1214", Kbims = "E20" },
+            new() { Code = "WA1215", Kbims = "E24", Procurement = "AD" },
+            new() { Code = "SI0000" }]);
+        var nearestFile = RulePlanner.Parse(JsonSerializer.Serialize(nearest));
+        var nearestPlan = Plan(Rows("KAC-S-CL1215_미등록"), nearestFile);
+        check(nearestPlan.Edits.Single(e => e.Field == "KBIMS-부위코드").Reason.Contains("최근접 CL1210") &&
+            nearestPlan.Edits.Single(e => e.Field == "조달청표준공사코드").Value == "AEA110", "동일 분류 최근접·숫자 동률 시 작은 완전 행과 출처");
+        check(Plan(Rows("KAC-S-CL1219"), nearestFile).Edits.Single(e => e.Field == "조달청표준공사코드").Value == "AEA122",
+            "미등록 코드는 더 가까운 위 또는 아래 숫자 사용");
+        check(Plan(Rows("KAC-S-CL1214"), nearestFile).Edits.All(e => e.Field != "조달청표준공사코드"),
+            "등록 코드의 원본 상속 값은 룰셋에 저장하며 최근접의 미등록 분기를 사용하지 않음");
+        check(Plan(Rows("KAC-A-SI9999"), nearestFile).Edits.All(e => e.Field is not ("조달청표준공사코드" or "KBIMS-부위코드")),
+            "동일 접두어에 확정값이 없으면 다른 분류에서 차용하지 않음");
         rows = Rows(); rows[0].OuterMaterial!.Reason = "다중 재료 외측 불명";
         plan = Plan(rows); check(plan.Edits.Count == 5 && plan.Notes.Any(n => n.Contains("다중 재료")), "외측 불명 기존 재료명 유지와 안내");
         rows = Rows(); rows.ForEach(r => r.OuterMaterial = null);
@@ -68,6 +233,67 @@ internal static class KacRuleTests
         file = File(); file.Kac!.MaterialPolicy = "임의"; reject(() => Plan(Rows(), file), "임의 재료 정책 거부");
         file = File(); file.Kac!.Scope = "인스턴스"; reject(() => Plan(Rows(), file), "KAC 범위 무단 확장 거부");
         reject(() => RulePlanner.Parse(JsonSerializer.Serialize(File()).Replace("\"Company\":", "\"Typo\":")), "KAC 알 수 없는 속성 거부");
+        var retry = File();
+        retry.Kac!.Buildings = [new() { Airport="CJU", Name="구관제탑", ManagementCode="CJU1A002", Ownership="1", SourceRow=82 }];
+        retry.Kac.SelectedFields = ["KBIMS-부위코드","조달청표준공사코드","제작정보"];
+        var retryPath = "CJU-1A002-1-구관제탑-SA.rvt";
+        var retryRows = Rows(path:retryPath);
+        var projectNumber = new ParameterRow { Scope="프로젝트 정보", ModelPath=retryPath, OwnerId="project", Name="건축물번호",
+            DataType="autodesk.spec:spec.string-2.0.0", ParameterKey="id:42", Storage="String", Editor="텍스트", Display="1A001-1", HasValue=true };
+        retryRows.Add(projectNumber);
+        var retryPlan = Plan(retryRows, retry);
+        check(retryPlan.Edits.Count==4 && retryPlan.Edits.Single(e=>e.Field=="건축물번호").Value=="1A002-1" &&
+            retryPlan.Edits.All(e=>e.Field=="건축물번호" || retry.Kac.SelectedFields.Contains(e.Field)) &&
+            !QueryPlan.FromRules(retry).IncludeOuterMaterial, "프로젝트정보와 지정한 세 속성만 재검토·복구");
+        projectNumber.Display="1A002-1";
+        check(Plan(retryRows,retry).Edits.All(e=>e.Field!="건축물번호"), "재실행 때 정상 건축물번호 변경 없음");
+        var blankRule = File();
+        blankRule.Kac!.ReportUnfilled = true;
+        blankRule.Kac.NormalizeFloorName = true;
+        blankRule.Kac.Classification[0].Procurement = "";
+        var blankRows = Rows();
+        foreach (var r in blankRows.Where(r => r.Name is "제작정보" or "조달청표준공사코드" or "업체명"))
+        { r.Display = r.Raw = " "; }
+        blankRows.Single(r => r.Name == "제작정보").BlockReason = "그룹 제한";
+        var blankPlan = Plan(blankRows, blankRule);
+        var blanks = blankPlan.KacBlankReports[blankRule.Kac];
+        check(blanks.Count == 4 && blanks.Single(b => b.Field == "층").Condition == "매개변수 없음" &&
+            blanks.Single(b => b.Field == "제작정보") is { Reason: "그룹 제한", Expected: "KAC-v1.0" } &&
+            blanks.Single(b => b.Field == "조달청표준공사코드").Reason.Contains("시트!H100"), "빈 값·정의 없음·기준표 공란을 근거와 함께 구분");
+        var approved = blankPlan.Edits.ToDictionary(e => e.Original.Key);
+        var outcomes = new Dictionary<string, Response?> { ["A"] = new() { Success = true } };
+        check(KacBlankItem.AfterApply(blanks, approved, outcomes).Count() == 3, "저장된 공란은 미입력 엑셀에서 제외");
+        outcomes["A"] = new() { RequiresAttention=true, CentralSynchronized=true };
+        check(KacBlankItem.AfterApply(blanks, approved, outcomes).Count() == 3, "동기화 후 반환 경고를 미입력으로 오인하지 않음");
+        outcomes["A"] = new() { Message="차용 중" };
+        check(KacBlankItem.AfterApply(blanks, approved, outcomes).Single(b => b.Field == "업체명").Reason.Contains("차용 중"), "저장 실패 원인 표시");
+        outcomes["A"] = null;
+        check(KacBlankItem.AfterApply(blanks, approved, outcomes).Single(b => b.Field == "업체명").Condition.Contains("확인 필요"), "응답 불명은 공란 확정 금지");
+        outcomes.Clear();
+        check(KacBlankItem.AfterApply(blanks, approved, outcomes).Any(b => b.Reason.Contains("시작하지 않았")), "후속 모델 미처리 구분");
+        check(KacBlankItem.AfterApply(blanks, new Dictionary<string,ValueEdit>(), outcomes).Any(b => b.Reason.Contains("목록에 포함되지")), "직접 제외한 변경 구분");
+        var second = blanks[0] with { ModelPath = "B", Model = "B" };
+        var folder = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "SunnyKac-" + Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(folder);
+        var rulePath = System.IO.Path.Combine(folder, "보고서.sunnyrules.json");
+        try
+        {
+            string Save() => SunnyParameterManager.Desktop.KacBlankWorkbook.Save(rulePath, [.. blanks, second])!;
+            var first = Save();
+            var bytes = System.IO.File.ReadAllBytes(first);
+            var next = Save();
+            check(first != next && System.IO.File.ReadAllBytes(first).SequenceEqual(bytes), "같은 날 두 번 저장해도 최초 미입력 엑셀 보존");
+            using var zip = System.IO.Compression.ZipFile.OpenRead(first);
+            string Xml(string name) { using var stream = zip.GetEntry(name)!.Open(); return System.Xml.Linq.XDocument.Load(stream).ToString(); }
+            check(Xml("xl/workbook.xml").Contains("미입력 요약") && Xml("xl/worksheets/sheet2.xml").Contains("그룹 제한") &&
+                Xml("xl/worksheets/sheet3.xml").Contains(">B<") && Xml("xl/worksheets/sheet1.xml").Contains("건수"), "모델별 상세와 요약 XLSX 내용 검증");
+            check(SunnyParameterManager.Desktop.KacBlankWorkbook.Save(rulePath, []) == null, "미입력 0건은 빈 파일 생성 안 함");
+        }
+        finally
+        {
+            foreach (var output in System.IO.Directory.EnumerateFiles(folder, "*.xlsx")) System.IO.File.Delete(output);
+            System.IO.Directory.Delete(folder);
+        }
         var materialEdit = Plan(Rows()).Edits.Single(e => e.Field == "재료명");
         KacRulePlanner.CheckMaterial(materialEdit, materialEdit.MaterialSource); check(true, "재료 최신성 일치");
         reject(() => KacRulePlanner.CheckMaterial(materialEdit, new() { Name = "KAC-철근콘크리트", Basis = "유형 단일 재료", Fingerprint = "다른층" }), "외측층 변경 차단");

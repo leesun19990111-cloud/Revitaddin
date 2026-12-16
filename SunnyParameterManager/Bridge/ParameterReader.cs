@@ -22,6 +22,12 @@ internal sealed class ParameterReader(Document doc, ModelSnapshot model)
     public List<ParameterRow> ReadAll(QueryPlan? query = null)
     {
         query?.Validate(); model.Query = query; model.Owners.Clear(); model.RoomIdentityVersion = 0;
+        if (query?.IncludeTypePropertyReview == true)
+        {
+            model.TypePropertyReview = TypePropertyReviewReader.Read(doc, query.TypeReview!);
+            Notices.Add($"유형속성검토: 대상 유형 {model.TypePropertyReview.Types.Count:N0}개를 읽었습니다.");
+            return [];
+        }
         if (query?.IncludeProjectBasePointAudit == true)
         {
             model.ProjectBasePointAudit = ProjectBasePointReader.Read(doc);
@@ -41,6 +47,11 @@ internal sealed class ParameterReader(Document doc, ModelSnapshot model)
             return [];
         }
         var result = new List<ParameterRow>();
+        if (query?.IncludeLibraryCodeRename == true)
+        {
+            result.AddRange(LibraryNameWriter.Read(doc, model));
+            if (query.Names.Count == 1 && query.Names[0] == LibraryCodeRenames.QueryName) return result;
+        }
         // 프로젝트 정보만 필요하면 모델 전체의 요소 수집을 하지 않는다.
         bool roomOnly = query?.IncludeRoomUse == true && !query.IncludeOtherElements;
         var elements = (query == null || query.Scopes.Contains("유형") ? new FilteredElementCollector(doc).WhereElementIsElementType().Cast<Element>() : Enumerable.Empty<Element>())
@@ -54,6 +65,9 @@ internal sealed class ParameterReader(Document doc, ModelSnapshot model)
             .Concat(doc.ProjectInformation == null || query != null && !query.Scopes.Contains("프로젝트 정보") ? [] : new Element[] { doc.ProjectInformation });
         int errors = 0;
         var cleanup = query?.IncludeCleanup == true || query?.IncludeTypeCodeFix == true ? new CleanupReader(doc) : null;
+        var selectedParameters = query?.IndexParameters();
+        var readIfc = selectedParameters?.Keys.Contains(KacRulePlanner.IfcTypeKey) == true ||
+            selectedParameters?.Keys.Contains(KacRulePlanner.IfcInstanceKey) == true;
         foreach (var element in elements.DistinctBy(e => e.UniqueId))
         {
             if (query != null)
@@ -76,6 +90,12 @@ internal sealed class ParameterReader(Document doc, ModelSnapshot model)
                     if (parameter != null && parameters.All(p => p.Id != parameter.Id)) parameters.Add(parameter);
                 }
             }
+            if (readIfc)
+            {
+                var id = element is ElementType ? BuiltInParameter.IFC_EXPORT_ELEMENT_TYPE_AS : BuiltInParameter.IFC_EXPORT_ELEMENT_AS;
+                var parameter = element.get_Parameter(id);
+                if (parameter != null && parameters.All(p => p.Id != parameter.Id)) parameters.Add(parameter);
+            }
             // 소속 작업세트는 일부 요소의 열거에 없더라도 직접 접근이 지원된다.
             if (element is not ElementType && element is not ProjectInfo && element is not View && doc.IsWorkshared)
             {
@@ -86,7 +106,8 @@ internal sealed class ParameterReader(Document doc, ModelSnapshot model)
             {
                 try
                 {
-                    if (p.Definition != null && (query == null || query.Includes(p.Definition.Name, Key(p))))
+                    if (p.Definition is { } definition && (selectedParameters is not { } selected ||
+                        selected.Names.Contains(definition.Name) || selected.Keys.Count > 0 && selected.Keys.Contains(Key(p))))
                     {
                         var row = Read(element, p, query == null || query.IncludeOuterMaterial);
                         if (cleanup != null)
@@ -122,6 +143,8 @@ internal sealed class ParameterReader(Document doc, ModelSnapshot model)
         {
             ModelPath = model.Path, ModelTitle = model.Title, OwnerId = owner.UniqueId, ElementId = owner.Id.Value.ToString(Invariant),
             Scope = owner is ProjectInfo ? "프로젝트 정보" : owner is ViewSheet ? "시트" : owner is View ? "뷰" : owner is ElementType ? "유형" : "인스턴스",
+            ProjectCentralPath = (owner is ProjectInfo || owner.Category?.Id.Value == (long)BuiltInCategory.OST_Rooms) &&
+                model.CentralPath.Length > 0 ? model.CentralPath : null,
             Category = owner is ProjectInfo ? "프로젝트 정보" : owner.Category?.Name ?? "기타",
             CategoryKey = owner is ProjectInfo ? "project" : (owner.Category?.Id.Value ?? 0).ToString(Invariant),
             Family = type?.FamilyName ?? "", TypeName = owner is ProjectInfo ? "프로젝트 정보" : type?.Name ?? (owner is View ? "" : owner.Name ?? ""),

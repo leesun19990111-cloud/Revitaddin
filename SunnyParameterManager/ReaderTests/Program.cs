@@ -203,6 +203,101 @@ Check(auditSnapshot.MaterialAuditItems!.Any(x => x.Issue == "KAC- 이외 재료"
 Check(auditSnapshot.MaterialAuditItems!.All(x => x.TypeName != unusedAuditType.Name), "배치되지 않은 유형 제외");
 Check(auditSnapshot.MaterialAuditItems!.All(x => x.Material != "KAC-외장"), "정상 KAC 재료는 보고 제외");
 CleanupTests.Run(Check);
+OpeningHostReaderTests.Run(Check);
 TypeCodeReaderTests.Run(Check);
 GroupTests.Run(Check);
-Console.WriteLine($"TOTAL {count} PASS · 실제 ParameterReader/CleanupWriter의 API 대역 검사; RVT 저장 검증 아님");
+var typeReviewDoc = new Document { ProjectInformation = new ProjectInfo(), IsWorkshared = true };
+typeReviewDoc.ProjectInformation.Parameters.Add(new Parameter { Definition = new() { Name = "공항코드" }, Value = "PUS" });
+typeReviewDoc.Worksets.Add(new Workset { Name = "01_건축" });
+var typeReviewType = new ElementType { Name = "KAC-A-WA1100" };
+typeReviewType.Parameters.Add(new Parameter { Id = new((long)BuiltInParameter.IFC_EXPORT_ELEMENT_TYPE_AS), Definition = new() { Name = "Export Type to IFC As" }, Value = "IfcWall" });
+var typeReviewInstance = new Element { TypeId = typeReviewType.Id };
+typeReviewInstance.Parameters.Add(new Parameter { Definition = new() { Name = "IsExternal" }, Value = "0", StorageType = StorageType.Integer });
+var nonKacPlaced = new ElementType { Name = "기본 벽" };
+var annotationType = new ElementType { Name = "문자", Category = new() { CategoryType = CategoryType.Annotation } };
+var linkType = new RevitLinkType { Name = "링크" };
+typeReviewDoc.Elements.AddRange([typeReviewType, typeReviewInstance, nonKacPlaced,
+    new Element { TypeId = nonKacPlaced.Id }, new Element { TypeId = nonKacPlaced.Id },
+    new ElementType { Name = "미배치" }, annotationType, new Element { TypeId = annotationType.Id },
+    linkType, new RevitLinkInstance { TypeId = linkType.Id }]);
+var typeReview = TypePropertyReviewReader.Read(typeReviewDoc, new TypePropertyReviewQuery
+{
+    TypePrefixes = ["KAC-A-", "KAC-S-"], ProjectParameters = ["공항코드"], ElementParameters = ["IsExternal"],
+    ReadIfc = true, ReadWorkset = true
+});
+Check(typeReview.FormatVersion == TypePropertyReviewSnapshot.CurrentFormatVersion && typeReview.ProjectValues["공항코드"].Text == "PUS" &&
+    typeReview.Types.Count == 2, "배치 모델 유형만 새 조회 결과에 기록");
+var additionalType = typeReview.Types.Single(t => t.Name == "기본 벽");
+Check(additionalType.InstanceCount == 2 && additionalType.TypeValues.Count == 0 &&
+    additionalType.InstanceValues.Keys.SequenceEqual(new[] { "작업세트" }), "규격 외 이름의 배치 수와 작업세트도 조회");
+var audited = typeReview.Types.Single(t => t.Name == typeReviewType.Name);
+Check(audited.TypeValues["다음으로 IFC로 내보내기"].Text == "IfcWall" && audited.InstanceValues["작업세트"].Single().Text == "01_건축" &&
+    audited.InstanceValues["IsExternal"].Single().Text == "0", "IFC 식별자·배치 작업세트·IsExternal 0 현장 데이터 형식 조회");
+typeReviewInstance.Parameters.Add(new Parameter { Definition = new() { Name = "작업세트" }, Value = "별도 문자열" });
+var sameNames = TypePropertyReviewReader.Read(typeReviewDoc, new TypePropertyReviewQuery
+{
+    ElementParameters = ["작업세트"], ReadWorkset = true
+}).Types.Single(t => t.Name == typeReviewType.Name);
+Check(sameNames.InstanceValues["작업세트"].Single().Text == "01_건축" &&
+    sameNames.InstanceValues[TypePropertyReviewQuery.NamedElementKey("작업세트")].Single().Text == "별도 문자열",
+    "동명의 일반 매개변수와 실제 작업세트를 분리해서 조회");
+var expandedReview = TypePropertyReviewReader.Read(typeReviewDoc, new TypePropertyReviewQuery
+{
+    IncludeUnplaced = true, ElementParameters = ["IsExternal"], ProjectParameters = ["공항코드"]
+});
+Check(expandedReview.Types.Any(t => t.Name == "미배치" && t.InstanceCount == 0) &&
+    expandedReview.Types.Single(t => t.Name == "기본 벽").TypeValues.ContainsKey("IsExternal") &&
+    !expandedReview.Types.Any(t => t.InstanceValues.ContainsKey("작업세트")), "설정으로 유형 접두어 전체·미배치·조회 필드 변경");
+var exclusionDoc = new Document();
+void AddReviewType(ElementType reviewType, Element placement)
+{
+    placement.TypeId = reviewType.Id;
+    exclusionDoc.Elements.AddRange([reviewType, placement]);
+}
+AddReviewType(new CADLinkType { Name = "site.dwg" }, new Element());
+AddReviewType(new ElementType { Name = "markup.dwf", FamilyName = "가져오기 기호", Category = new() { Name = "markup.dwf" } }, new Element());
+AddReviewType(new ElementType { Name = "imported.dxf" }, new ImportInstance());
+AddReviewType(new PointCloudType { Name = "scan.rcp" }, new Element());
+AddReviewType(new ElementType { Name = "scan.rcs" }, new PointCloudInstance());
+foreach (var category in new[] { BuiltInCategory.OST_StairsRailingBaluster, BuiltInCategory.OST_DetailComponents })
+    AddReviewType(new ElementType { Name = category.ToString(), Category = new() { Id = new((long)category) } }, new Element());
+AddReviewType(new ElementType { Name = "난간" }, new Element());
+AddReviewType(new ElementType { Name = "일반 모델" }, new Element());
+var exclusionQuery = new TypePropertyReviewQuery();
+Check(TypePropertyReviewReader.Read(exclusionDoc, exclusionQuery).Types.Count == 9, "제외 옵션이 없는 기존 유형 검토 범위 유지");
+exclusionQuery.ExcludedKinds = [TypePropertyReviewQuery.Imports, TypePropertyReviewQuery.Balusters,
+    TypePropertyReviewQuery.PointClouds, TypePropertyReviewQuery.DetailItems];
+Check(TypePropertyReviewReader.Read(exclusionDoc, exclusionQuery).Types.Select(item => item.Name).SequenceEqual(new[] { "난간", "일반 모델" }),
+    "가져오기 유형·난간동자·점 구름·상세 항목 제외, 일반 난간과 모델 유형 유지");
+var reviewExclusions = new[]
+{
+    BuiltInCategory.OST_StairsRuns, BuiltInCategory.OST_StairsLandings, BuiltInCategory.OST_StairsSupports,
+    BuiltInCategory.OST_RailingTopRail, BuiltInCategory.OST_StructuralTruss, BuiltInCategory.OST_MechanicalEquipment,
+    BuiltInCategory.OST_RasterImages, BuiltInCategory.OST_SpecialityEquipment
+};
+foreach (var category in reviewExclusions)
+    AddReviewType(new ElementType { Name = category.ToString(), Category = new() { Name = "번역된 표시명", Id = new((long)category) } }, new Element());
+AddReviewType(new ElementType { Name = "계단 본체", Category = new() { Id = new((long)BuiltInCategory.OST_Stairs) } }, new Element());
+AddReviewType(new ElementType { Name = "구조 골조", Category = new() { Id = new((long)BuiltInCategory.OST_StructuralFraming) } }, new Element());
+Check(TypePropertyReviewReader.Read(exclusionDoc, exclusionQuery).Types.Count == 12, "추가 제외를 지정하기 전에는 기본 조회 범위 사용");
+exclusionQuery.ExcludedCategories = reviewExclusions.Select(category => category.ToString()).ToList();
+exclusionQuery.SplitValueRows = true;
+Check(TypePropertyReviewReader.Read(exclusionDoc, exclusionQuery).Types.Select(item => item.Name)
+    .SequenceEqual(new[] { "난간", "일반 모델", "계단 본체", "구조 골조" }), "8개 카테고리를 ID로 제외하되 일반 난간·계단 본체·구조 골조 유지");
+typeReviewInstance.Parameters.Add(new() { Definition = new() { Name = "층" }, Value = "지상1층" });
+foreach (var (external, floor) in new[] { ("0", "지상1층"), ("1", "지상2층") })
+{
+    var placement = new Element { TypeId = typeReviewType.Id };
+    placement.Parameters.Add(new() { Definition = new() { Name = "IsExternal" }, Value = external });
+    placement.Parameters.Add(new() { Definition = new() { Name = "층" }, Value = floor });
+    typeReviewDoc.Elements.Add(placement);
+}
+var grouped = TypePropertyReviewReader.Read(typeReviewDoc, new TypePropertyReviewQuery
+{
+    SplitValueRows = true, ElementParameters = ["IsExternal", "층"], ReadWorkset = true
+}).Types.Single(t => t.Name == typeReviewType.Name);
+Check(grouped.InstanceGroups.Select(group => (group.Count, group.Values["IsExternal"].Text, group.Values["층"].Text))
+    .SequenceEqual(new[] { (2, (string?)"0", (string?)"지상1층"), (1, (string?)"1", (string?)"지상2층") }) &&
+    grouped.InstanceValues.Count == 0, "실제 요소별 값 조합을 보존하고 같은 조합은 배치 수로 합산");
+ValueAuditPlacementTests.Run(Check);
+Console.WriteLine($"TOTAL {count} PASS · 실제 ParameterReader/CleanupWriter/ValueAuditPlacements의 API 대역 검사; RVT 저장 검증 아님");

@@ -13,14 +13,7 @@ public static class GuardhouseRoomRules
         @"(?<![\p{L}\p{N}])(?:지상\s*([12])\s*층|([12])\s*F)(?![\p{L}\p{N}])",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    public static void Validate(RuleSet? file)
-    {
-        if (file?.Version != 13 || !file.GuardhouseRooms || string.IsNullOrWhiteSpace(file.Name) || file.Rules?.Count != 0 ||
-            file.SampleOnly || file.Kac != null || file.Space != null || file.Spec != null || file.Cleanup ||
-            file.PreserveWorksets?.Count != 0 || file.MaterialAudit || file.TypeCodeFix || file.ProjectBasePointAudit ||
-            file.RebuildCentral || file.ProjectParameterTransfer || file.RoomUse != null || file.RoomReview)
-            throw new InvalidOperationException("초소 룸 정리 룰셋은 버전13과 GuardhouseRooms만 사용합니다.");
-    }
+    public static void Validate(RuleSet? file) => RulePlanner.ValidateLayout(file, RuleKind.GuardhouseRooms);
 
     public static RulePlan Plan(RuleSet file, IEnumerable<ParameterRow> available, IEnumerable<ValueEdit> pending)
     {

@@ -13,6 +13,7 @@ internal static class Program
   State.Reset(); State.Scope = "유형"; State.Doc.IsWorkshared = State.Info.IsWorkshared = shared; State.Info.CentralPath = shared ? _central : "";
   State.InfoFailures = State.InfoCalls = State.InfoDisposals = 0; State.InfoRead = null; State.InfoOutOfMemory = false;
   State.RegenerateStairName = State.FailNameRestore = false;
+  State.RecalculateRoomNumber = State.RecalculateRoomNumberAfterRestore = false;
   var path = central ? _central : _source;
   var original = new ParameterReader(State.Doc, new ModelSnapshot { Path = path }).ReadAll().Single();
   return new Request { Path = path, CanonicalPath = ModelEngine.Canonical(path), Operation = "적용", Identity = "파일-v2/" + State.Doc.CreationGUID.ToString("D") + "/" + (shared ? "중앙:" + ModelEngine.Canonical(_central).ToUpperInvariant() : "일반"), Confirmed = true, LocalChangesConfirmed = true, Edits = EditPlanner.Stage([original], "새값") };
@@ -87,6 +88,18 @@ internal static class Program
    Check(result.Success && result.Snapshot!.Notices.Any(n => n.Contains("다른작업자") && n.Contains("요소 ID: 10")) && !State.Events.Contains("set"), "조회 때 소유 사용자·요소 번호 사전 안내");
    r = Setup(); r.Operation = "조회"; r.Query = new() { Scopes = ["유형"], Names = ["업체명"] }; result = Run(r);
    Check(result.Success && result.Snapshot!.Query!.Names.Single() == "업체명" && State.Events.SequenceEqual(new[] { "open", "close" }), "선택 조회 조건 전달·스냅샷 보존·저장 없음");
+   var valueAudit = new QueryPlan { ValueAudit = new ValueAuditProfile() };
+   r = Setup(true, true); r.Operation = "조회"; r.Query = valueAudit; r.Edits.Clear(); result = Run(r);
+   Check(result.Success && result.Snapshot!.ValueAudit!.Hits.Count == 1 && result.Snapshot.Rows.Count == 0 &&
+     State.Events.SequenceEqual(new[] { "open", "close" }), "중앙 값 검토는 분리 열기·닫기만 하고 로컬 생성이나 저장 없음: " + result.Message);
+   r = Setup(true, true); r.Operation = "조회"; r.Query = valueAudit; result = Run(r);
+   Check(!result.Success && !State.Events.Contains("open"), "값 검토에 쓰기 요청이 섞이면 모델 열기 전 차단");
+   var openingAudit = new QueryPlan { IncludeOpeningHostAudit = true };
+   r = Setup(true); State.Info.CentralPath = ""; r.Operation = "조회"; r.Query = openingAudit; r.Edits.Clear(); result = Run(r);
+   Check(result.Success && result.Snapshot!.OpeningHosts != null && result.Snapshot.CentralPath == "" &&
+     State.Events.SequenceEqual(new[] { "open", "close" }), "호스트 점검은 기존 중앙 경로 없이 선택한 사본을 분리 조회하고 저장 없이 닫음");
+   r = Setup(); r.Operation = "조회"; r.Query = openingAudit; result = Run(r);
+   Check(!result.Success && !State.Events.Contains("open"), "호스트 점검에 RVT 편집 요청이 섞이면 파일 열기 전 차단");
    r = Setup(); r.Operation = "조회"; r.Query = new(); result = Run(r);
    Check(!result.Success && !State.Events.Contains("open"), "잘못된 선택 조회는 파일 열기 전 차단");
    r = Setup(); r.Query = new() { Scopes = ["유형"], Names = ["업체명"] }; result = Run(r);
@@ -159,6 +172,23 @@ internal static class Program
    Check(!result.Success && State.Events.Contains("rollback") && !State.Events.Contains("save") && State.Doc.Element.Parameter.Value == "기존" && State.Doc.Types["type-1"].Name == "KAC-S-ST1110_ND-T150", "이름 보존 실패는 전체 값·이름 롤백하고 저장 금지");
    r = StairRequest(); State.TypeChangesAfterSet = true; result = Run(r);
    Check(!result.Success && State.Events.Contains("rollback") && !State.Events.Contains("save"), "이름 보존 성공해도 실제 소속 유형 변경은 여전히 차단");
+   Request FinishRequest()
+   {
+    var request = Setup();
+    State.Doc.Element.Category = new() { Id = new((long)BuiltInCategory.OST_Rooms) };
+    State.RecalculateRoomNumber = true;
+    request.Edits[0].Original.CategoryKey = RoomUsePlanner.RoomCategory;
+    request.Edits[0].RoomFinishSources = [];
+    return request;
+   }
+   r = FinishRequest(); result = Run(r);
+   Check(result.Success && State.Doc.Element.RoomFinishNumber.Value == "RF02209" &&
+     State.Doc.Element.Parameter.Value == "새값" && result.Message.Contains("실번호 1개"),
+     "마감만 변경한 룸의 번호는 원래 값으로 복원하고 마감값만 저장: " + result.Message);
+   r = FinishRequest(); State.RecalculateRoomNumberAfterRestore = true; result = Run(r);
+   Check(!result.Success && State.Events.Contains("rollback") && !State.Events.Contains("save") &&
+     State.Doc.Element.RoomFinishNumber.Value == "RF02209" && State.Doc.Element.Parameter.Value == "기존",
+     "실번호가 복원 후 다시 바뀌면 변경 전체 롤백");
    r = Setup(true, true); State.GroupEdit = new() { Identity = "새 그룹", Reason = "그룹 편집 필요" }; result = Run(r);
    Check(!result.Success && !State.Events.Contains("tx-start") && !State.Events.Contains("sync"), "새 그룹 제한은 트랜잭션·중앙 동기화 전에 차단");
    r = Setup(true, true); State.GroupChangesAfterSet = true; result = Run(r);

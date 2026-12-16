@@ -14,6 +14,12 @@ internal static class RuleTests
         check(a.Raw == "기존", "룰셋 원본 값 보존");
         check(Plan(file, a).Edits[0].Reason.Contains("검사 규칙"), "룰셋 입력 근거 기록");
         check(RulePlanner.Parse(JsonSerializer.Serialize(file)).Rules.Count == 1, "룰셋 JSON 왕복");
+        check(RulePlanner.Parse(JsonSerializer.Serialize(file)).GetKind() == RuleKind.ParameterValues &&
+            !JsonSerializer.Serialize(file).Contains("\"Kind\"", StringComparison.Ordinal), "버전 번호 유지 및 내부 분류 비직렬화");
+        reject(() => RulePlanner.Parse("""{"Version":12,"Name":"혼합 검토","RoomReview":true,"GuardhouseRooms":true}"""),
+            "읽기 전용 검토에 ROOM 삭제 기능을 혼합할 수 없음");
+        reject(() => RulePlanner.Parse("""{"Version":6,"Name":"없는 설정","MaterialAudit":false}"""),
+            "선택한 버전의 전용 옵션이 없으면 거부");
         reject(() => RulePlanner.Parse(JsonSerializer.Serialize(file).Replace("\"Type\":", "\"Typo\":")), "알 수 없는 조건 묵시적 무시 금지");
         reject(() => RulePlanner.Parse(JsonSerializer.Serialize(file).Replace("\"Version\":1", "\"Version\":1,\"Version\":1")), "중복 JSON 속성 거부");
         reject(() => RulePlanner.Parse("{"), "잘못된 JSON 거부");
@@ -30,6 +36,10 @@ internal static class RuleTests
         check(Plan(file, a).Notes.Any(n => n.Contains("대상 없음")) && Plan(file, a).Edits.Count == 0, "조건 불일치 설명"); file = File();
         file.Rules[0].Match.Model = "A"; check(Plan(file, a, b).Edits.Count == 1, "파일 조건 격리"); file = File();
         file.Rules[0].Match.Type = "벽_100"; file.Rules[0].Match.TypeMatch = "일치"; check(Plan(file, a).Edits.Count == 1, "유형 완전 일치");
+        var exact = Row("C", "2"); var similar = Row("C", "3");
+        similar.TypeName = "벽_1000";
+        var exactPlan = Plan(file, exact, similar, a, b);
+        check(exactPlan.Edits.Select(edit => edit.Original).SequenceEqual([exact, a, b]), "정확 일치 검색은 대상 순서·모델 분리 유지");
         file.Rules[0].Match.Type = "_10"; file.Rules[0].Match.TypeMatch = "포함"; check(Plan(file, a).Edits.Count == 1, "유형 포함 조건"); file = File();
         file.Rules[0].Match.Category = "바닥"; check(Plan(file, a).Edits.Count == 0, "카테고리 격리"); file = File();
         file.Rules[0].Match.Family = "다른 패밀리"; check(Plan(file, a).Edits.Count == 0, "패밀리 격리"); file = File();

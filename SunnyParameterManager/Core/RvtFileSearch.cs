@@ -9,14 +9,33 @@ public sealed class RvtSearchResult
     public int SkippedBackups { get; internal set; }
 }
 
+public sealed record RvtFileNameFilters(
+    IReadOnlyList<string> Contains, IReadOnlyList<string> StartsWith, IReadOnlyList<string> EndsWith, bool RequireEveryKind = false);
+
 // 파일 내용/Revit에 접근하지 않는 후보 검색. 재분석 지점은 따라가지 않는다.
 public static class RvtFileSearch
 {
     public static RvtSearchResult Find(IEnumerable<string> roots, string contains, bool recursive, bool excludeBackups,
+        CancellationToken cancellation = default) =>
+        Find(roots, new RvtFileNameFilters([contains], [], []), recursive, excludeBackups, cancellation);
+
+    public static RvtSearchResult Find(IEnumerable<string> roots, RvtFileNameFilters filters, bool recursive, bool excludeBackups,
         CancellationToken cancellation = default)
     {
-        contains = contains.Trim();
-        if (contains.Length == 0) throw new InvalidOperationException("파일명에 포함할 문자열을 입력하세요. 예: -SP 또는 MWX");
+        const StringComparison comparison = StringComparison.OrdinalIgnoreCase;
+        var contains = SearchTerms(filters.Contains);
+        var prefixes = SearchTerms(filters.StartsWith);
+        var suffixes = SearchTerms(filters.EndsWith)
+            .Select(term => (Text: term, IncludeExtension: term.EndsWith(".rvt", comparison))).ToArray();
+        var tests = new List<Func<string, bool>>(3);
+        if (contains.Length > 0) tests.Add(name => contains.Any(term => name.Contains(term, comparison)));
+        if (prefixes.Length > 0) tests.Add(name => prefixes.Any(term => name.StartsWith(term, comparison)));
+        if (suffixes.Length > 0) tests.Add(name =>
+        {
+            var stem = Path.GetFileNameWithoutExtension(name);
+            return suffixes.Any(term => (term.IncludeExtension ? name : stem).EndsWith(term.Text, comparison));
+        });
+        if (tests.Count == 0) throw new InvalidOperationException("파일명 검색어를 하나 이상 입력하세요.");
         var result = new RvtSearchResult();
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -46,7 +65,9 @@ public static class RvtFileSearch
                         if (!Path.GetExtension(path).Equals(".rvt", StringComparison.OrdinalIgnoreCase)) continue;
                         if (excludeBackups && Regex.IsMatch(Path.GetFileName(path), @"\.\d{4}\.rvt$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
                         { result.SkippedBackups++; continue; }
-                        if (Path.GetFileName(path).Contains(contains, StringComparison.OrdinalIgnoreCase)) found.Add(Path.GetFullPath(path));
+                        var name = Path.GetFileName(path);
+                        if (filters.RequireEveryKind ? tests.All(test => test(name)) : tests.Any(test => test(name)))
+                            found.Add(Path.GetFullPath(path));
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Warn(path + " · " + ex.Message); }
                 }
@@ -56,4 +77,7 @@ public static class RvtFileSearch
         result.Files.AddRange(found.OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase).ThenBy(p => p, StringComparer.OrdinalIgnoreCase));
         return result;
     }
+
+    private static string[] SearchTerms(IEnumerable<string> terms) =>
+        terms.Select(term => term.Trim()).Where(term => term.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 }

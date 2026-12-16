@@ -39,7 +39,21 @@ internal static class CleanupTests
   check(inst.Parameters[0].Value == "20" && inst.Parameters[1].Value == "0", "저장 직전 재판정에서도 외장 유지·다른 정리 적용");
   inst.Parameters[0].Value = "11";
   check(RulePlanner.Plan(exteriorRules, Read().Owners.Concat(Read().Rows), [], false).Edits.All(e => e.Original.ParameterKey != CleanupPlanner.WorksetKey), "외장 이외 기존 정상 작업세트 불변");
-  Reject(() => RulePlanner.Parse("{\"Version\":4,\"Name\":\"오류\",\"Cleanup\":true,\"PreserveWorksets\":[\"01_건축\"]}"), "허용하지 않은 작업세트 예외 거부");
+  var custom = RulePlanner.Parse("""{"Version":4,"Name":"프로젝트 작업세트","Cleanup":true,"CleanupWorksets":{"Architecture":"건축_프로젝트"},"PreserveWorksets":["00_외장","다른 예외"]}""");
+  doc.Worksets.Add(new() { Name = "건축_프로젝트", Id = new(23) });
+  var customModel = Read();
+  var customPlan = RulePlanner.Plan(custom, customModel.Owners.Concat(customModel.Rows), [], false);
+  check(customPlan.Edits.Single(e => e.Field == "Workset").Value == "건축_프로젝트" && custom.CleanupWorksets?.Structure == "02_구조",
+      "선택한 대상 작업세트와 명시하지 않은 분야의 기본값을 함께 사용");
+  Reject(() => CleanupWriter.Prepare(doc, new() { Path = customModel.Path }, customPlan.Edits), "기본 룰셋으로 다른 이름의 작업세트 변경 차단");
+  foreach (var action in CleanupWriter.Prepare(doc, new() { Path = customModel.Path }, customPlan.Edits, custom))
+  {
+      action.Set();
+      action.Verify();
+  }
+  check(inst.Parameters[0].Value == "23", "사용자 지정 작업세트를 GUID로 찾아 적용 후 재검증");
+  Reject(() => RulePlanner.Parse("""{"Version":4,"Name":"오류","Cleanup":true,"PreserveWorksets":["외장","외장"]}"""), "중복 작업세트 예외 거부");
+  Reject(() => RulePlanner.Parse("""{"Version":4,"Name":"오류","Cleanup":true,"CleanupWorksets":{"Mass":""}}"""), "공란 작업세트 이름 거부");
   Reject(() => RulePlanner.Parse("{\"Version\":1,\"Name\":\"오류\",\"PreserveWorksets\":[\"00_외장\"]}"), "다른 버전의 외장 예외 거부");
   Reject(() => CleanupWriter.Prepare(doc, new() { Path = m.Path }, plan.Edits), "이전 조회 변경 재적용 차단");
   inst.Parameters[0].Value = "12"; m = Read(); plan = Plan(m);

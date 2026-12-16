@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Xml.Linq;
 using SunnyParameterManager.Core;
 
 namespace SunnyParameterManager.Desktop;
@@ -30,6 +31,13 @@ public sealed class WorkerClient
         NativeTransferDialog.RestoreWorkerWindow(process.Id);
     }
     public Action<string>? Progress { get; set; }
+    internal Action<string>? StageChanged { get; set; }
+
+    private void ReportStage(string text)
+    {
+        Progress?.Invoke(text);
+        StageChanged?.Invoke(text);
+    }
 
     public async Task Connect(string revitExe)
     {
@@ -39,17 +47,20 @@ public sealed class WorkerClient
         if (_process is { HasExited: false }) throw new InvalidOperationException("이전에 시작한 작업용 Revit이 남아 있습니다. 그 창의 시작/오류 상태를 확인하고 종료한 뒤 다시 연결하세요.");
         if (!File.Exists(revitExe) || !string.Equals(Path.GetFileName(revitExe), "Revit.exe", StringComparison.OrdinalIgnoreCase) || FileVersionInfo.GetVersionInfo(revitExe).FileMajorPart != 26)
             throw new InvalidOperationException("Revit 2026의 Revit.exe를 지정하세요.");
-        var manifest = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Autodesk", "Revit", "Addins", "2026", "SunnyParameterManager.addin");
-        if (!File.Exists(manifest)) throw new InvalidOperationException("연결 모듈이 설치되지 않았습니다. 배포 폴더의 SunnyTools_Install.exe로 매개변수 관리자를 설치하세요.");
+        var manifest = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "Autodesk", "Revit", "Addins", "2026", WorkerRegistration.ManifestName);
+        var application = Path.GetDirectoryName(typeof(WorkerClient).Assembly.Location)!;
+        var bridge = WorkerRegistration.BridgeDirectory(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+        RequireStandaloneRegistration(manifest, Path.Combine(bridge, WorkerRegistration.BridgeFile), Path.Combine(application, "Bridge"));
         _folder = Protocol.SessionFolder(Guid.NewGuid().ToString("N")); Directory.CreateDirectory(_folder);
         _token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         var start = new ProcessStartInfo(revitExe) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(revitExe)!, WindowStyle = ProcessWindowStyle.Minimized };
-        start.Environment["SUNNY_PARAMETER_SESSION"] = Path.GetFileName(_folder);
-        start.Environment["SUNNY_PARAMETER_TOKEN"] = _token;
+        start.Environment[WorkerRegistration.SessionVariable] = Path.GetFileName(_folder);
+        start.Environment[WorkerRegistration.TokenVariable] = _token;
         _process = Process.Start(start) ?? throw new InvalidOperationException("작업용 Revit을 시작하지 못했습니다.");
         NeedsAttention = false;
         CanRestartForRead = false;
-        Progress?.Invoke("작업용 Revit 시작 중… 로그인·애드인 확인 창이 나타나면 직접 확인해 주세요. 기존 Revit은 건드리지 않습니다.");
+        ReportStage("작업용 Revit 시작 중… 로그인·애드인 확인 창이 나타나면 직접 확인해 주세요. 기존 Revit은 건드리지 않습니다.");
         try
         {
             var watch = Stopwatch.StartNew();
@@ -64,7 +75,7 @@ public sealed class WorkerClient
                     var state = Protocol.Read<WorkerReady>(ready);
                     if (state.ProcessId != _process.Id || state.ProtocolVersion != Protocol.Version || state.Release != Protocol.Release || state.RevitVersion != "2026")
                         throw new InvalidOperationException("작업용 Revit 연결 모듈의 버전 또는 프로세스가 일치하지 않습니다. 최신 설치기를 실행하세요.");
-                    Connected = true; Progress?.Invoke("전용 Revit 연결 완료 · 대상 파일을 미리 열 필요가 없습니다."); return;
+                    Connected = true; ReportStage("전용 Revit 연결 완료 · 대상 파일을 미리 열 필요가 없습니다."); return;
                 }
                 await Task.Delay(500);
             }
@@ -78,6 +89,39 @@ public sealed class WorkerClient
         }
     }
 
+    internal static void RequireStandaloneRegistration(string manifest, string assembly, string? packageDirectory = null)
+    {
+        const string message = "이 Sunny 버전의 독립형 연결 모듈이 등록되지 않았습니다. 함께 제공된 SunnyTools_Install.exe를 실행하세요.";
+        if (!File.Exists(manifest) || !File.Exists(assembly) ||
+            !File.Exists(Path.Combine(Path.GetDirectoryName(assembly)!, WorkerRegistration.CoreFile)))
+            throw new InvalidOperationException(message);
+        try
+        {
+            var registration = XDocument.Load(manifest);
+            var registeredAssembly = (string?)registration.Root?.Element("AddIn")?.Element("Assembly");
+            if (!WorkerRegistration.IsOwned(registration, WorkerRegistration.AddInId) ||
+                !Path.IsPathFullyQualified(registeredAssembly ?? "") ||
+                !string.Equals(Path.GetFullPath(registeredAssembly!), Path.GetFullPath(assembly), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(message);
+            if (packageDirectory != null)
+            {
+                // 이전 앱 바로가기와 새 연결 모듈이 섞이지 않도록 Revit 시작 전에 패키지와 대조한다.
+                var installedDirectory = Path.GetDirectoryName(assembly)!;
+                foreach (var name in new[] { WorkerRegistration.CoreFile, WorkerRegistration.BridgeFile })
+                {
+                    using var installed = File.OpenRead(Path.Combine(installedDirectory, name));
+                    using var packaged = File.OpenRead(Path.Combine(packageDirectory, name));
+                    if (!SHA256.HashData(installed).SequenceEqual(SHA256.HashData(packaged)))
+                        throw new InvalidOperationException(message);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is System.Xml.XmlException or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            throw new InvalidOperationException(message, ex);
+        }
+    }
+
     public async Task<Response> Send(Request request)
     {
         if (request.Operation != "프로젝트 매개변수 전송") return await SendCore(request);
@@ -85,7 +129,7 @@ public sealed class WorkerClient
         if (!started.Success) return started;
         try
         {
-            await NativeTransferDialog.Run(_process!.Id, started.Message, Progress);
+            await NativeTransferDialog.Run(_process!.Id, started.Message, ReportStage);
             return await SendCore(new Request { Operation = "프로젝트 표준 전송 완료", Identity = request.Identity,
                 Path = request.Path, CanonicalPath = request.CanonicalPath, TransferSource = request.TransferSource });
         }
@@ -115,7 +159,10 @@ public sealed class WorkerClient
         {
             request.Token = _token;
             Protocol.Write(Path.Combine(_folder, "request.json"), request, overwrite: false);
+            var taskLabel = request.Path.Length == 0 ? request.Operation : request.Operation + " · " + Path.GetFileName(request.Path);
+            ReportStage(taskLabel + " · 응답 대기");
             var resultPath = Path.Combine(_folder, request.Id + ".result.json");
+            string? previousStage = null;
             var watch = Stopwatch.StartNew();
             var limit = recoveryExit ? TimeSpan.FromSeconds(15) : TimeSpan.FromMinutes(45);
             while (watch.Elapsed < limit)
@@ -145,12 +192,27 @@ public sealed class WorkerClient
                     if (request.Operation == "종료") Connected = false;
                     return result;
                 }
-                if (_process.HasExited) throw new InvalidOperationException("작업용 Revit이 종료되었습니다. 특히 저장/동기화 중이었다면 반영 여부를 확인해야 합니다. 자동 재실행하지 않습니다.");
+                if (_process.HasExited)
+                {
+                    if (request.Query?.ValueAudit != null)
+                    {
+                        var last = TryReadProgress(Path.Combine(_folder, request.Id + ".progress.json"), request.Id)?.Stage;
+                        throw new InvalidOperationException($"값 검토 중 작업용 Revit이 종료됐습니다. 마지막 단계: {last ?? "응답 대기"}. 이 모델은 조회 불가로 기록합니다.");
+                    }
+                    throw new InvalidOperationException("작업용 Revit이 종료되었습니다. 특히 저장/동기화 중이었다면 반영 여부를 확인해야 합니다. 자동 재실행하지 않습니다.");
+                }
                 var error = Path.Combine(_folder, "worker-error.json");
                 if (!recoveryExit && File.Exists(error)) throw new InvalidOperationException(Protocol.Read<Response>(error).Message);
                 var progressPath = Path.Combine(_folder, request.Id + ".progress.json");
                 if (File.Exists(progressPath) && TryReadProgress(progressPath, request.Id) is { } progress)
+                {
                     Progress?.Invoke(progress.Stage + $" · {watch.Elapsed:mm\\:ss}");
+                    if (!string.Equals(previousStage, progress.Stage, StringComparison.Ordinal))
+                    {
+                        previousStage = progress.Stage;
+                        StageChanged?.Invoke(progress.Stage);
+                    }
+                }
                 await Task.Delay(750);
             }
             throw new TimeoutException(recoveryExit
@@ -165,7 +227,8 @@ public sealed class WorkerClient
             NeedsAttention = true; CanRestartForRead = restart;
             _attentionRequest ??= request;
             _attentionDetail = ex.Message;
-            if (restart) return new Response { Id = request.Id, RequiresAttention = true, CanRestartForRead = true, Message = "조회 중 작업용 Revit이 종료되었습니다. " + ex.Message };
+            if (restart) return new Response { Id = request.Id, RequiresAttention = true, CanRestartForRead = true,
+                Message = request.Query?.ValueAudit != null ? ex.Message : "조회 중 작업용 Revit이 종료되었습니다. " + ex.Message };
             throw;
         }
         finally { _sending = false; }
@@ -255,7 +318,7 @@ public sealed class WorkerClient
         if (!CanRestartForRead || _sending) throw new InvalidOperationException("조회 전용 재연결을 안전하게 진행할 수 없는 상태입니다.");
         if (_process is { HasExited: false })
         {
-            Progress?.Invoke("조회 메모리 정리 · 빈 작업용 Revit을 정상 종료하는 중…");
+            ReportStage("조회 메모리 정리 · 빈 작업용 Revit을 정상 종료하는 중…");
             var result = await Send(new Request { Operation = "종료" });
             if (!result.Success) throw new InvalidOperationException(result.Message);
             var watch = Stopwatch.StartNew();

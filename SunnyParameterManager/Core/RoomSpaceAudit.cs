@@ -8,28 +8,25 @@ public sealed record RoomSpaceFinding(string Model, string ModelPath, string Ele
 
 public static class RoomSpaceAudit
 {
-    public static List<RoomSpaceFinding> Inspect(IEnumerable<ModelSnapshot> models)
+    public static List<RoomSpaceFinding> Inspect(IEnumerable<ModelSnapshot> models, IReadOnlyList<string>? checkedFields = null)
     {
         var findings = new List<RoomSpaceFinding>();
         foreach (var model in models)
         {
-            var roomOwners = model.Owners.Concat(model.Rows)
-                .Where(r => r.Scope == "인스턴스" && r.CategoryKey == RoomUsePlanner.RoomCategory)
-                .GroupBy(r => r.OwnerId, StringComparer.Ordinal);
-            foreach (var room in roomOwners)
+            foreach (var room in RoomReviewRules.Rooms(model))
             {
                 var rows = room.ToList();
                 var name = rows.FirstOrDefault(r => r.Name == "실명");
-                var roomName = Value(name);
+                var roomName = RoomReviewRules.Value(name);
                 var identity = rows.FirstOrDefault(r => r.Name.Length == 0) ?? rows[0];
                 var revitName = identity.ElementName.Trim();
                 var numberRows = rows.Where(r => r.Name == "번호").ToList();
-                var number = numberRows.Count == 1 ? Value(numberRows[0]) : "";
-                var elementId = rows.Select(r => r.ElementId).FirstOrDefault(s => !string.IsNullOrWhiteSpace(s)) ?? room.Key;
+                var number = numberRows.Count == 1 ? RoomReviewRules.Value(numberRows[0]) : "";
+                var elementId = RoomReviewRules.ElementId(rows, room.Key);
                 var fields = rows.Where(r => r.Name.Length > 0).ToLookup(r => r.Name, StringComparer.Ordinal);
-                string SingleValue(string field) => fields[field].Count() == 1 ? Value(fields[field].First()) : "";
+                string SingleValue(string field) => fields[field].Count() == 1 ? RoomReviewRules.Value(fields[field].First()) : "";
                 var codeParts = new[] { "용도", "지상지하", "층", "번호" }.Select(SingleValue).ToArray();
-                foreach (var field in RoomReviewRules.Fields.Concat(["모델명", "이름"]))
+                foreach (var field in checkedFields ?? RoomReviewRules.CheckedFields)
                 {
                     var count = field is "모델명" or "이름" ? 1 : fields[field].Count();
                     var value = field switch { "모델명" => model.Title.Trim(), "이름" => revitName, _ => SingleValue(field) };
@@ -57,6 +54,4 @@ public static class RoomSpaceAudit
         return findings;
     }
 
-    private static string Value(ParameterRow? row) => row == null || !row.HasValue
-        ? "" : (row.Display.Length > 0 ? row.Display : row.Raw).Trim();
 }

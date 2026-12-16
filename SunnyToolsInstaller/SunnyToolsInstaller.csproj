@@ -19,6 +19,10 @@
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
   </PropertyGroup>
 
+  <ItemGroup>
+    <Compile Include="../SunnyParameterManager/Core/WorkerRegistration.cs" Link="WorkerRegistration.cs" />
+  </ItemGroup>
+
   <!-- WallSplitter.csproj를 지원 대상 Revit 연도(2017 및 2023~2027) 수만큼 각각 빌드해서
        Payload\{연도}\ 아래로 모아온다.
        ProjectReference를 쓰지 않는 이유: WallSplitter.csproj는 UseWPF=true(리본 아이콘용)라서

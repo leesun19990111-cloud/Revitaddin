@@ -4,6 +4,10 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Threading;
 
 namespace SunnyParameterManager.Desktop;
 
@@ -48,6 +52,38 @@ public partial class FolderSearchWindow : Window
         Invalidate();
     }
     private void CriteriaChanged(object sender, RoutedEventArgs e) { if (_ready) Invalidate(); }
+    private void AddSearchTerm(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: StackPanel terms }) AppendSearchTerm(terms);
+    }
+    private void SearchTermKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter || sender is not TextBox { Parent: DockPanel { Parent: StackPanel terms } }) return;
+        e.Handled = true;
+        AppendSearchTerm(terms);
+    }
+    private void AppendSearchTerm(StackPanel terms)
+    {
+        var row = new DockPanel { Margin = new Thickness(0, 3, 0, 0) };
+        var remove = new Button { Content = "−", Width = 24, Style = (Style)terms.FindResource("SearchTermButtonStyle") };
+        AutomationProperties.SetName(remove, "검색어 제거");
+        remove.Click += (_, _) =>
+        {
+            terms.Children.Remove(row);
+            Invalidate();
+        };
+        DockPanel.SetDock(remove, Dock.Right);
+        row.Children.Add(remove);
+        var box = new TextBox { Style = (Style)terms.FindResource("SearchTermBoxStyle") };
+        AutomationProperties.SetName(box, (string)terms.Tag);
+        row.Children.Add(box);
+        terms.Children.Add(row);
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+        {
+            box.Focus();
+            box.BringIntoView();
+        }));
+    }
     private void Invalidate()
     {
         _candidates = []; _warnings = []; CandidatesGrid.ItemsSource = _candidates; SelectedPaths = [];
@@ -56,15 +92,21 @@ public partial class FolderSearchWindow : Window
     private async void Search(object sender, RoutedEventArgs e)
     {
         if (_search != null) return;
-        if (_roots.Count == 0 || string.IsNullOrWhiteSpace(ContainsBox.Text)) { SearchStatus.Text = "폴더와 파일명에 포함할 문자열을 지정하세요."; return; }
+        var filters = new RvtFileNameFilters(SearchTerms(ContainsTerms), SearchTerms(StartsWithTerms),
+            SearchTerms(EndsWithTerms), RequireAllKindsBox.IsChecked == true);
+        if (_roots.Count == 0 || filters.Contains.Count + filters.StartsWith.Count + filters.EndsWith.Count == 0)
+        {
+            SearchStatus.Text = "폴더를 추가하고 파일명 검색어를 하나 이상 입력하세요.";
+            return;
+        }
         Invalidate();
-        var roots = _roots.ToArray(); var contains = ContainsBox.Text; var recursive = RecursiveBox.IsChecked == true; var backups = ExcludeBackupsBox.IsChecked == true;
+        var roots = _roots.ToArray(); var recursive = RecursiveBox.IsChecked == true; var backups = ExcludeBackupsBox.IsChecked == true;
         using var cancellation = new CancellationTokenSource(); _search = cancellation;
         SearchControls.IsEnabled = SearchButton.IsEnabled = false; StopSearchButton.IsEnabled = true;
         SearchStatus.Text = "파일명을 검색하고 있습니다. Revit 모델은 아직 열지 않습니다."; UpdateCount();
         try
         {
-            var result = await Task.Run(() => RvtFileSearch.Find(roots, contains, recursive, backups, cancellation.Token));
+            var result = await Task.Run(() => RvtFileSearch.Find(roots, filters, recursive, backups, cancellation.Token));
             cancellation.Token.ThrowIfCancellationRequested();
             if (_closed) return;
             PresentResults(result);
@@ -77,6 +119,10 @@ public partial class FolderSearchWindow : Window
             if (!_closed) { SearchControls.IsEnabled = SearchButton.IsEnabled = true; StopSearchButton.IsEnabled = false; UpdateCount(); }
         }
     }
+    private static string[] SearchTerms(StackPanel terms) => terms.Children.OfType<DockPanel>()
+        .SelectMany(row => row.Children.OfType<TextBox>())
+        .SelectMany(box => box.Text.Split(['\r', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        .ToArray();
     private void PresentResults(RvtSearchResult result)
     {
         var omitted = result.Files.Count(p => _registered.Contains(p));

@@ -15,6 +15,11 @@ internal static class QueryTests
         basic.Rules[0].Set[0].ParameterKey = "builtin:-123";
         q = QueryPlan.FromRules(basic);
         check(q.Includes("다른 표시명", "builtin:-123") && q.Includes("업체명", "id:5") && !q.Includes("길이", "id:6"), "이름·식별자 둘 다 보존하고 다른 필드 제외");
+        var (names, keys) = q.IndexParameters();
+        check(names.Contains("업체명") && keys.Contains("BUILTIN:-123"), "조회 전에 매개변수 이름과 키를 각각 인덱싱");
+        q.TransferOnly = true;
+        (names, keys) = q.IndexParameters();
+        check(names.Count == 0 && keys.Contains("BUILTIN:-123") && !q.Includes("업체명", "id:5"), "전송의 식별자 우선 범위를 인덱스에 유지");
         var space = new RuleSet { Version = 3, Name = "공간", Space = new() { Source = "표", SourceSha256 = new('a', 64), Buildings = [new() { Airport = "MWX", Number = "15", Name = "시험", ManagementCode = "MWX1D99", Ownership = "1", SourceRow = 1 }] } };
         var sq = QueryPlan.FromRules(space);
         check(sq.Names.Count == 2 && sq.Scopes.SequenceEqual(new[] { "프로젝트 정보" }) && !sq.IncludeOuterMaterial, "공항·건물 룰셋은 프로젝트 정보 두 항목만");
@@ -29,6 +34,7 @@ internal static class QueryTests
         var floor = QueryPlan.FromRules(kac);
         check(floor.Names.Contains("층") && !kq.Covers(floor) && floor.Covers(kq), "층 옵션 변경 시 미조회 식별");
         var partial = new ModelSnapshot { Title = "선택 모델", Query = sq };
+        check(!kq.CanReview(partial) && sq.CanReview(partial), "자동 검토도 수동 검토와 같은 조회 범위 판정");
         reject(() => QueryPlan.RequireCoverage([partial], basic), "공간 조회로 유형 룰셋 평가 차단");
         QueryPlan.RequireCoverage([new ModelSnapshot()], kac);
         check(true, "이전 전체 조회 스냅샷 호환");

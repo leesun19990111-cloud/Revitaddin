@@ -6,7 +6,7 @@ namespace SunnyParameterManager.Core;
 public static class Protocol
 {
     public const int Version = 1;
-    public const string Release = "0.8.0";
+    public const string Release = "0.9.31";
     public static readonly JsonSerializerOptions Json = new() { WriteIndented = false };
     public static string SessionsRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SunnyTools", "ParameterManager", "Sessions");
     public static string SessionFolder(string id) => Path.Combine(SessionsRoot, Guid.ParseExact(id, "N").ToString("N"));
@@ -32,6 +32,9 @@ public static class Protocol
 
 public sealed class ModelSnapshot
 {
+    // 조회와 같은 수명으로 보관한다. 작업 파일을 다시 열어도 동일한 검토 결과로 보고한다.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, List<KacBlankItem>>? KacBlankReviews { get; set; }
     public string Path { get; set; } = "";
     public string CanonicalPath { get; set; } = "";
     public string Title { get; set; } = "";
@@ -53,9 +56,19 @@ public sealed class ModelSnapshot
     // 속성규격 룰셋(버전5)으로 조회할 때만 채운다. 매개변수 정의(바인딩) 목록.
     public DefinitionSnapshot? Definitions { get; set; }
     public List<MaterialAuditItem>? MaterialAuditItems { get; set; }
+    public TypePropertyReviewSnapshot? TypePropertyReview { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ValueAuditSnapshot? ValueAudit { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OpeningHostSnapshot? OpeningHosts { get; set; }
     public ProjectBasePointAudit? ProjectBasePointAudit { get; set; }
     public CentralRebuildEvidence? CentralRebuild { get; set; }
-    public void ConnectCatalogs() { foreach (var row in Rows) row.Choices = Catalogs.GetValueOrDefault(row.ChoiceCatalog, []); }
+    public void ConnectCatalogs()
+    {
+        foreach (var row in Rows) row.Choices = Catalogs.GetValueOrDefault(row.ChoiceCatalog, []);
+        if (CentralPath.Length > 0)
+            foreach (var row in Owners.Concat(Rows).Where(r => r.Scope == "프로젝트 정보")) row.ProjectCentralPath = CentralPath;
+    }
 }
 
 // 활성 공유대지에서 프로젝트 기준점의 표시 매개변수를 읽은 결과.
@@ -106,6 +119,8 @@ public sealed class ParameterRow
 {
     public string ModelPath { get; set; } = "";
     public string ModelTitle { get; set; } = "";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProjectCentralPath { get; set; }
     public string OwnerId { get; set; } = "";
     public string ElementId { get; set; } = "";
     public string Scope { get; set; } = "유형";
@@ -132,6 +147,8 @@ public sealed class ParameterRow
     public string ChoiceCatalog { get; set; } = "";
     public MaterialEvidence? OuterMaterial { get; set; }
     public CleanupEvidence? Cleanup { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LibraryNameGroup { get; set; }
     public bool IdentityDataParameter { get; set; }
     public GroupEditEvidence? GroupEdit { get; set; }
     // 프로젝트 정보 매개변수의 표시 그룹. 다른 모델에 같은 공유 매개변수를 추가할 때 기준으로만 쓴다.
@@ -171,15 +188,24 @@ public sealed class ValueEdit
     public string Value { get; set; } = "";
     public string Mode { get; set; } = "입력";
     public string RawValue { get; set; } = "";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CheckedBuildingNumber { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool BuildingNumberFromFileName { get; set; }
     public string ReferenceKey { get; set; } = "";
     public string Reason { get; set; } = "직접 입력";
     public string RoomName { get; set; } = "";
     public ParameterRow? RoomUseSource { get; set; }
+    public ParameterRow[]? RoomFinishSources { get; set; }
     public RoomEstimate? RoomEstimate { get; set; }
     public MaterialEvidence? MaterialSource { get; set; }
     public List<ParameterRow>? GuardhouseRoomSources { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool DeleteUnplacedRoom { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LibraryCodeRenameProfile? LibraryCodeRename { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExpectedLibraryTypeName { get; set; }
     public bool KacCleanup { get; set; }
     // 대상 모델에 없는 공유 매개변수를 프로젝트 정보에 새로 연결한 뒤 값을 넣는다. 룰셋이 명시한 경우만 생성된다.
     public SharedParameterAddition? AddParameter { get; set; }

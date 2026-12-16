@@ -5,6 +5,8 @@ using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Threading;
 
 internal static class FolderSearchTests
 {
@@ -42,6 +44,24 @@ internal static class FolderSearchTests
         bool cancelled = false;
         try { RvtFileSearch.Find([a], "MWX", true, true, cancel.Token); } catch (OperationCanceledException) { cancelled = true; }
         check(cancelled, "검색 취소 지원");
+        var modes = Path.Combine(root, "방식");
+        Directory.CreateDirectory(modes);
+        var pus = FileAt(modes, "PUS-여객터미널-SA.rvt");
+        var cju = FileAt(modes, "cju-여객터미널-sp.RVT");
+        var endOnly = FileAt(modes, "MWX-PUS업무시설-SP.rvt");
+        var startOnly = FileAt(modes, "PUS-시설-SA-검토.rvt");
+        var containsOnly = FileAt(modes, "MWX-여객터미널-A.rvt");
+        FileAt(modes, "MWX-CJU시설-SA-검토.rvt");
+        var filters = new RvtFileNameFilters(["여객터미널"], ["PUS-", "cju-", " "], ["-sa", "-SP.rvt"]);
+        check(RvtFileSearch.Find([modes], filters, true, true).Files.ToHashSet().SetEquals([pus, cju, endOnly, startOnly, containsOnly]),
+            "시작·끝·포함의 여러 검색어 결과를 합치고 중복 파일은 한 번만 표시");
+        check(RvtFileSearch.Find([modes], filters with { RequireEveryKind = true }, true, true).Files.ToHashSet().SetEquals([pus, cju]),
+            "검색 종류 모두 일치는 종류마다 한 검색어와 일치, 끝 검색은 확장자 유무와 대소문자 지원");
+        check(RvtFileSearch.Find([modes], new RvtFileNameFilters([], ["PUS-"], [], true), true, true).Files.ToHashSet().SetEquals([pus, startOnly]),
+            "시작 검색에서 중간에만 나오는 문자열 제외, 비어 있는 조건은 적용하지 않음");
+        check(RvtFileSearch.Find([modes], new RvtFileNameFilters([], [], ["-sp"]), true, true).Files.ToHashSet().SetEquals([cju, endOnly]),
+            "끝 검색에서 .rvt 앞의 접미어 일치");
+        reject(() => RvtFileSearch.Find([modes], new RvtFileNameFilters([" "], [], []), true, true), "모든 검색 종류가 비면 검색하지 않음");
         var main = new MainWindow(); var w = new FolderSearchWindow([first]) { Resources = main.Resources };
         render(main, "folder-search-entry", 1080, 700);
         var flags = BindingFlags.NonPublic | BindingFlags.Instance;
@@ -63,10 +83,53 @@ internal static class FolderSearchTests
         {
             render(w, "folder-search-" + size.Item1, size.Item1, size.Item2);
             check(((DataGrid)w.FindName("CandidatesGrid")).ActualHeight > 130 && ((Button)w.FindName("ConfirmButton")).ActualWidth > 100, "폴더 검색 화면 최소 영역 " + size.Item1);
+            check(((TextBox)w.FindName("EndsWithBox")).ActualHeight <= 32, "기본 검색란은 한 줄 높이 " + size.Item1);
         }
         ((TextBox)w.FindName("ContainsBox")).Text = "-SP";
         check(((DataGrid)w.FindName("CandidatesGrid")).Items.Count == 0 && !((Button)w.FindName("ConfirmButton")).IsEnabled, "검색 조건 변경 시 이전 후보 적용 방지");
         check(w.SelectedPaths.Count == 0, "후보 검색/체크만으로 모델 추가 없음");
+        roots.Clear(); roots.Add(modes);
+        ((TextBox)w.FindName("ContainsBox")).Text = "";
+        ((TextBox)w.FindName("StartsWithBox")).Text = "PUS-\r\n\r\n CJU-";
+        ((TextBox)w.FindName("EndsWithBox")).Text = "-SP";
+        var suffixPanel = (StackPanel)w.FindName("EndsWithTerms");
+        var addSuffix = (Button)w.FindName("AddEndsWithButton");
+        addSuffix.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        check(suffixPanel.Children.Count == 2, "끝에 검색어 추가 버튼이 별도 입력칸을 표시함");
+        ((DockPanel)suffixPanel.Children[1]).Children.OfType<TextBox>().Single().Text = "-SA";
+        addSuffix.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        var extra = (DockPanel)suffixPanel.Children[2];
+        extra.Children.OfType<TextBox>().Single().Text = "-검토";
+        extra.Children.OfType<Button>().Single().RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        check(suffixPanel.Children.Count == 2, "추가 검색어 입력칸 제거");
+        render(w, "folder-search-multiple-ends", 800, 640);
+        var allKinds = (CheckBox)w.FindName("RequireAllKindsBox");
+        allKinds.IsChecked = true;
+        allKinds.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        var frame = new DispatcherFrame();
+        var timeout = DateTime.UtcNow.AddSeconds(5);
+        var searchButton = (Button)w.FindName("SearchButton");
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
+        timer.Tick += (_, _) => { if (searchButton.IsEnabled || DateTime.UtcNow >= timeout) frame.Continue = false; };
+        var previousContext = SynchronizationContext.Current;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(w.Dispatcher));
+            Call("Search");
+            timer.Start();
+            Dispatcher.PushFrame(frame);
+        }
+        finally
+        {
+            timer.Stop();
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+        check(searchButton.IsEnabled && ((DataGrid)w.FindName("CandidatesGrid")).Items.Cast<RvtCandidate>().Select(c => c.Path)
+            .ToHashSet().SetEquals([pus, cju]), "붙여넣은 시작 검색어와 개별 끝 검색어를 함께 전달함");
+        allKinds.IsChecked = false;
+        allKinds.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        check(((DataGrid)w.FindName("CandidatesGrid")).Items.Count == 0 && !((Button)w.FindName("ConfirmButton")).IsEnabled,
+            "일치 방식 변경 후 이전 후보 추가 방지");
         w.Close();
         // 등록 단계는 신규 경로만 반환하고 기존 파일의 미적용 편집을 보존한다.
         main.LoadSample(); typeof(MainWindow).GetField("_sample", flags)!.SetValue(main, false);
@@ -74,10 +137,22 @@ internal static class FolderSearchTests
         ((TextBox)main.FindName("ValueBox")).Text = "보존할 값";
         typeof(MainWindow).GetMethod("StageValues", flags)!.Invoke(main, [main, new RoutedEventArgs()]);
         List<string> Register(params string[] paths) => (List<string>)typeof(MainWindow).GetMethod("RegisterModels", flags)!.Invoke(main, [paths])!;
-        check(Register(first, first, sub).Count == 2, "폴더 선택 신규 경로만 중복 없이 등록");
+        var readButton = (Button)main.FindName("ReadButton");
+        var fileSummary = (TextBlock)main.FindName("FileSummary");
+        check(!readButton.IsEnabled, "미조회 파일이 없으면 조회 버튼 비활성");
+        check(Register(first, first).Count == 1 && Register(sub).Count == 1, "여러 차례 선택한 신규 경로만 중복 없이 누적 등록");
+        check(readButton.IsEnabled && fileSummary.Text.Contains("조회 대기 2개"), "누적 등록 파일을 상단 조회로 실행할 수 있음");
         check(Register(first).Count == 0, "기존 등록 파일만 선택하면 재조회 없음");
         check(((DataGrid)main.FindName("EditsGrid")).Items.Count == 1, "파일 추가 시 기존 변경 예정 보존");
-        check(((ListBox)main.FindName("ModelsList")).Items.Cast<ModelItem>().Where(m => m.Path == first || m.Path == sub).All(m => m.Snapshot == null), "경로 등록은 실제 Revit 열기/저장 없음");
+        var registered = ((ListBox)main.FindName("ModelsList")).Items.Cast<ModelItem>().Where(m => m.Path == first || m.Path == sub).ToList();
+        check(registered.All(m => m.Snapshot == null), "경로 등록은 실제 Revit 열기/저장 없음");
+        void RefreshReadButton() => typeof(MainWindow).GetMethod("UpdatePending", flags)!.Invoke(main, null);
+        registered[0].ReadFailed = true;
+        RefreshReadButton();
+        check(readButton.IsEnabled && fileSummary.Text.Contains("조회 대기 1개"), "실패한 파일을 제외한 미조회 파일은 계속 조회 가능");
+        registered[1].ReadFailed = true;
+        RefreshReadButton();
+        check(!readButton.IsEnabled, "실패 파일만 남으면 별도 다시 조회 동작 사용");
         bool invalid = false;
         try { Register(same, Path.Combine(root, "없음.rvt")); } catch (TargetInvocationException ex) when (ex.InnerException is InvalidOperationException) { invalid = true; }
         check(invalid && !((ListBox)main.FindName("ModelsList")).Items.Cast<ModelItem>().Any(m => m.Path == same), "사라진 파일 포함이면 부분 등록 없이 보류");

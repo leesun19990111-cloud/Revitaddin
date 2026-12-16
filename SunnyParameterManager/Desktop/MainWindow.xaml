@@ -15,16 +15,17 @@
  <Border Background="#F2F2F3" Padding="16"><Grid>
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
   <StackPanel Margin="0,0,0,10"><TextBlock Text="SUNNY / 매개변수 관리자" FontSize="25" FontWeight="SemiBold" Foreground="#243A50"/>
-   <TextBlock x:Name="QuerySummary" Text="룰셋 먼저 불러오기 → RVT 선택·선택 조회 → 변경 검토 → 저장" TextTrimming="CharacterEllipsis" Foreground="#687785" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite"/>
+   <TextBlock x:Name="QuerySummary" Text="룰셋 불러오기 → RVT 선택 → 조회 → 변경 검토 → 저장" TextTrimming="CharacterEllipsis" Foreground="#687785" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite"/>
   </StackPanel>
   <StackPanel Grid.Row="1" Margin="0,0,0,8" x:Name="TopActions">
    <DockPanel>
     <Button x:Name="RulesButton" Content="룰셋 먼저 불러오기" Click="LoadRules" ToolTip="파일 선택 전에 불러오면 룰셋에 필요한 매개변수만 읽습니다. 기존 조회값이 충분하면 변경 내용을 검토합니다."/>
     <Button x:Name="AddRulesButton" Content="룰셋 추가" Click="AddRules" IsEnabled="False" ToolTip="현재 선택에 다른 룰셋을 더합니다."/>
-    <Button Content="RVT 파일 선택" Click="AddModels" Style="{StaticResource Primary}"/>
+    <Button Content="RVT 파일 선택" Click="AddModels"/>
     <Button x:Name="FolderSearchButton" Content="폴더에서 RVT 찾기" Click="AddModelsFromFolders" ToolTip="여러 폴더와 하위 폴더에서 파일명 검색 후 체크한 파일만 추가합니다."/>
+    <Button x:Name="ReadButton" Content="조회" Click="ReadUnreadModels" Style="{StaticResource Primary}" IsEnabled="False" ToolTip="목록에 등록한 미조회 파일을 모두 읽습니다."/>
     <Button x:Name="ReviewRulesButton" Content="룰셋 변경 검토" Click="ReviewLoadedRules" IsEnabled="False" ToolTip="등록한 모든 파일을 대상으로 변경을 준비합니다. 실제 저장은 하지 않습니다."/>
-    <TextBlock x:Name="FileSummary" VerticalAlignment="Center" Foreground="#687785" Text="수정할 파일을 고르면 자동으로 읽어옵니다."/>
+    <TextBlock x:Name="FileSummary" VerticalAlignment="Center" Foreground="#687785" TextTrimming="CharacterEllipsis" Text="파일을 모두 추가한 뒤 조회하세요."/>
    </DockPanel>
    <Border x:Name="RecoveryPanel" Visibility="Collapsed" Background="#FFF4DF" BorderBrush="#D6AA73" BorderThickness="1" Padding="10,6" Margin="0,8,0,0">
     <DockPanel LastChildFill="True">
@@ -48,7 +49,7 @@
     <StackPanel DockPanel.Dock="Top"><TextBlock Text="선택한 파일" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,12"/><Button x:Name="ShowAllModelsButton" Content="모든 파일 함께 보기" Click="ShowAllModels" Margin="0,0,0,10"/></StackPanel>
     <StackPanel x:Name="FileActions" DockPanel.Dock="Bottom" Margin="0,12,0,0">
      <Button x:Name="RemoveLinksButton" Content="링크·가져오기 완전 제거…" Foreground="#A52C32" BorderBrush="#C66B6B" Click="OpenLinkRemoval" Margin="0,0,0,12" ToolTip="모델을 체크하고 삭제 영향 검사 후 별도 승인합니다. 외부 원본 파일은 삭제하지 않습니다."/>
-     <Expander x:Name="FileManagement" Header="파일 관리" Margin="0,0,0,12"><StackPanel Margin="0,8,0,0"><Button Content="미조회 파일 계속 조회" Click="ContinueUnreadModels" Margin="0,0,0,8"/><Button Content="다시 조회" Click="ReadModels" Margin="0,0,0,8"/><Button x:Name="ReadSelectedButton" Content="선택한 파일만 다시 조회" Click="ReadSelectedModels" Margin="0,0,0,8" ToolTip="왼쪽 목록에서 Ctrl·Shift로 고른 파일만 다시 읽습니다. 다른 파일의 조회값과 변경 예정은 유지합니다."/><Button Content="선택한 파일 제외 (Ctrl·Shift 다중 선택)" Click="RemoveModel" Margin="0"/></StackPanel></Expander>
+     <Expander x:Name="FileManagement" Header="파일 관리" Margin="0,0,0,12"><StackPanel Margin="0,8,0,0"><Button Content="다시 조회" Click="ReadModels" Margin="0,0,0,8"/><Button x:Name="ReadSelectedButton" Content="선택한 파일만 다시 조회" Click="ReadSelectedModels" Margin="0,0,0,8" ToolTip="왼쪽 목록에서 Ctrl·Shift로 고른 파일만 다시 읽습니다. 다른 파일의 조회값과 변경 예정은 유지합니다."/><Button Content="선택한 파일 제외 (Ctrl·Shift 다중 선택)" Click="RemoveModel" Margin="0"/></StackPanel></Expander>
      <Expander x:Name="CopyExpander" Header="다른 파일에서 값 가져오기"><StackPanel Margin="0,10,0,0">
       <TextBlock Text="값·프로젝트 매개변수를 가져올 기준 파일"/><ComboBox x:Name="SourceCombo" DisplayMemberPath="Title" SelectionChanged="TransferSourceChanged" Margin="0,6,0,8"/>
        <TextBlock x:Name="TransferSourceHint" Text="전송 룰셋에서는 이 파일을 Revit 기본 프로젝트 표준 전송의 기준 파일로 사용합니다. 전송 항목은 프로젝트 매개변수만 선택합니다." TextWrapping="Wrap" Foreground="#526474" FontSize="12" Visibility="Collapsed" Margin="0,0,0,8"/>
@@ -64,7 +65,7 @@
    </DockPanel></Border>
    <GridSplitter Grid.Column="1" Width="6" HorizontalAlignment="Center" Background="Transparent"/>
    <TabControl Grid.Column="2" x:Name="MainTabs" Background="White" BorderBrush="#CDD2D7">
-    <TabItem Header="값 직접 입력"><Grid Margin="12"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <TabItem x:Name="ValuesTab" Header="값 직접 입력"><Grid Margin="12"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
      <Grid Margin="0,0,0,10"><Grid.ColumnDefinitions><ColumnDefinition Width="125"/><ColumnDefinition Width="220"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
       <StackPanel><TextBlock Text="대상" Margin="0,0,0,5"/><ComboBox x:Name="ScopeCombo" SelectedIndex="0" SelectionChanged="FilterChanged"><ComboBoxItem Content="유형"/><ComboBoxItem Content="인스턴스"/><ComboBoxItem Content="프로젝트 정보"/><ComboBoxItem Content="전체 범위"/><ComboBoxItem Content="뷰"/><ComboBoxItem Content="시트"/></ComboBox></StackPanel>
       <StackPanel Grid.Column="1">
@@ -100,7 +101,7 @@
       <TextBlock x:Name="InputPreview" Text="입력 후 오른쪽 아래에서 변경 내용을 확인하세요." TextWrapping="Wrap" Margin="0,7,0,0" Foreground="#526474"/>
      </StackPanel></Border>
     </Grid></TabItem>
-    <TabItem Header="변경 내용 확인"><DockPanel Margin="12">
+    <TabItem x:Name="ChangesTab" Header="변경 내용 확인"><DockPanel Margin="12">
      <StackPanel DockPanel.Dock="Top">
       <TextBlock x:Name="ReviewExplanation" Text="아래 변경만 저장합니다. 기존 값과 바뀔 값을 확인한 뒤 ‘RVT에 저장’을 누르세요." TextWrapping="Wrap" Margin="0,0,0,10" Foreground="#526474"/>
       <Border Background="#F0F4F7" Padding="10" Margin="0,0,0,10" x:Name="RuleSummaryPanel" Visibility="Collapsed"><TextBox x:Name="RuleSummary" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0" Background="Transparent" MaxHeight="90" VerticalScrollBarVisibility="Auto"/></Border>
@@ -126,7 +127,10 @@
       <DataGridTextColumn Header="설명" Binding="{Binding Reason}" Width="*" ElementStyle="{StaticResource ReviewText}"/>
      </DataGrid.Columns></DataGrid>
     </DockPanel></TabItem>
-    <TabItem Header="처리 결과"><DockPanel Margin="12"><Button DockPanel.Dock="Top" Content="기록 폴더 열기" Click="OpenLogs" HorizontalAlignment="Left" Margin="0,0,0,10"/><TextBox x:Name="ReportBox" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AcceptsReturn="True" BorderThickness="0" Text="처음에는 별도 테스트 모델로 확인해 주세요."/></DockPanel></TabItem>
+    <TabItem x:Name="ResultsTab" Header="처리 결과"><DockPanel Margin="12">
+     <Button x:Name="OpenLogsButton" DockPanel.Dock="Top" Content="기록 폴더 열기" Click="OpenLogs" HorizontalAlignment="Left" Margin="0,0,0,10"/>
+     <TextBox x:Name="ReportBox" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AcceptsReturn="True" BorderThickness="0" TextChanged="ReportChanged" Text="처음에는 별도 테스트 모델로 확인해 주세요."/>
+    </DockPanel></TabItem>
     <TabItem x:Name="GroupRestrictionsTab" Header="그룹 제한 항목 (0)"><DockPanel Margin="12">
      <TextBlock DockPanel.Dock="Top" Text="조회된 값 중 그룹 때문에 수정에서 제외되는 항목입니다. 현재 값은 유지합니다.&#10;그룹 해제·그룹별 값 변경 설정은 자동 변경하지 않습니다. 기존 값이 목표와 같아 변경이 필요 없는 항목도 포함됩니다." TextWrapping="Wrap" Foreground="#8A4D24" Margin="0,0,0,10"/>
      <TextBox DockPanel.Dock="Top" x:Name="GroupSearchBox" TextChanged="GroupSearchChanged" Margin="0,0,0,10" ToolTip="모델·그룹·유형·요소 ID·매개변수 검색" AutomationProperties.Name="그룹 제한 항목 검색"/>
@@ -147,7 +151,7 @@
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" VerticalContentAlignment="Center">
     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="650" Margin="20">
      <TextBlock Text="룰셋부터 불러오면 더 가볍게 조회해요" FontSize="25" Foreground="#243A50" FontWeight="SemiBold"/>
-     <TextBlock Text="중앙모델·로컬·일반 RVT를 여러 개 선택할 수 있습니다.&#10;파일을 미리 열어둘 필요는 없습니다. 필요한 Revit을 자동으로 연결합니다." FontSize="14" Foreground="#687785" TextWrapping="Wrap" Margin="0,10,0,16" LineHeight="23"/>
+     <TextBlock Text="중앙모델·로컬·일반 RVT를 여러 개 추가할 수 있습니다.&#10;파일을 모두 추가하고 상단의 조회를 누르면 작업용 Revit에 연결합니다." FontSize="14" Foreground="#687785" TextWrapping="Wrap" Margin="0,10,0,16" LineHeight="23"/>
      <Border x:Name="WelcomeRulesPanel" Visibility="Collapsed" Background="#EAF3ED" BorderBrush="#83AB90" BorderThickness="1" Padding="12" Margin="0,0,0,12">
       <StackPanel><TextBlock Text="✓ 룰셋 선택 완료" FontWeight="SemiBold" Foreground="#28643D"/>
        <TextBlock x:Name="WelcomeRulesName" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,5,0,5"/>
@@ -159,7 +163,7 @@
      <Button Content="여러 폴더에서 파일명으로 찾기" Click="AddModelsFromFolders" HorizontalAlignment="Left" Padding="25,10" Margin="0,10,0,0"/>
      <TextBlock Text="파일을 읽거나 룰셋을 불러오는 것만으로는 값이 바뀌지 않습니다." Foreground="#687785" Margin="0,10,0,12"/>
      <Separator Background="#E4E8EC" Margin="0,0,0,12"/>
-     <TextBlock Text="룰셋이 있으면 필요한 항목과 판단 근거만 읽습니다.&#10;룰셋 없이 파일을 선택하면 기존처럼 전체 항목을 조회합니다." TextWrapping="Wrap" Foreground="#526474" LineHeight="23"/>
+     <TextBlock Text="룰셋이 있으면 필요한 항목과 판단 근거만 읽습니다.&#10;룰셋을 선택하지 않으면 전체 항목을 조회합니다." TextWrapping="Wrap" Foreground="#526474" LineHeight="23"/>
      <Button Content="먼저 샘플로 연습하기" Click="SampleClick" HorizontalAlignment="Left" Margin="0,10,0,0"/>
     </StackPanel>
     </ScrollViewer>

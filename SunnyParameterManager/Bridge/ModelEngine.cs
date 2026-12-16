@@ -19,6 +19,7 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
         bool locked = false, preserve = false;
         bool editingStarted = false;
         int restoredStairNames = 0;
+        int restoredRoomNumbers = 0;
         int transferredDefinitions = 0;
         var result = new Response { Id = req.Id };
         var removingLinks = req.Operation == "링크 삭제";
@@ -48,13 +49,22 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
             var source = Canonical(req.Path);
             if (!source.EndsWith(".rvt", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("RVT 파일만 선택하세요.");
             Step("파일 기본정보·저장 상태 확인");
+            var auditQuery = req.Query?.ValueAudit;
+            var openingAudit = req.Query?.IncludeOpeningHostAudit == true;
+            if (openingAudit && req.Edits.Count != 0)
+                throw new InvalidOperationException("호스트 절단 점검에는 모델 변경을 포함할 수 없습니다.");
+            if (auditQuery != null)
+            {
+                if (req.Edits.Count != 0) throw new InvalidOperationException("값 검토 요청에 모델 변경이 포함되어 있습니다.");
+                source = ValueAuditReader.ResolveSource(source, Step);
+            }
             using var info = ReadFileInfo(source, Step);
             if (!info.IsSavedInCurrentVersion) throw new InvalidOperationException($"Revit 2026 형식만 처리합니다. 선택 파일: {info.Format}. 자동 업그레이드는 하지 않습니다.");
             if (info.IsInProgress) throw new InvalidOperationException("저장 중인 파일은 처리하지 않습니다.");
             var rebuildQuery = req.Query?.IncludeCentralRebuild == true;
             var rebuildKind = rebuildQuery ? CentralRebuildSourceKind(source, info) : "";
             var central = "";
-            if (info.IsWorkshared)
+            if (info.IsWorkshared && !openingAudit)
             {
                 if (rebuildQuery) central = info.CentralPath ?? "";
                 else
@@ -69,8 +79,12 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
                     }
                 }
             }
+            if (req.Operation == "적용")
+                foreach (var edit in req.Edits) SpaceRulePlanner.VerifySavedBuildingPlan(edit, central.Length > 0 ? central : source);
             var isCentral = rebuildQuery ? rebuildKind == "중앙" : info.IsWorkshared && string.Equals(source, central, StringComparison.OrdinalIgnoreCase);
-            if (!rebuildQuery && info.IsWorkshared && !isCentral && !string.Equals(info.Username, app.Username, StringComparison.OrdinalIgnoreCase))
+            if (auditQuery != null && info.IsWorkshared && !isCentral)
+                throw new InvalidOperationException("최신 중앙 원본을 확인할 수 없습니다. 실제 중앙 RVT를 선택하세요.");
+            if (!rebuildQuery && !openingAudit && info.IsWorkshared && !isCentral && !string.Equals(info.Username, app.Username, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException($"다른 사용자의 로컬 파일입니다. 원래 중앙파일을 선택하세요.\n파일 사용자: {info.Username} / 현재 Revit 사용자: {app.Username}\n중앙 경로: {central}\n보관용 복사본·스캔 전 파일을 현재 중앙으로 추정하지 않습니다. 사용자 이름을 바꾸어 우회하지 마세요.");
             if (modifying && info.IsWorkshared && !isCentral && !req.LocalChangesConfirmed)
                 throw new InvalidOperationException("기존 로컬의 미동기화 작업까지 중앙에 포함된다는 확인이 필요합니다.");
@@ -89,7 +103,7 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
                 File.Copy(source, result.BackupPath, false);
             }
             var openPath = source;
-            if (isCentral && !rebuildQuery)
+            if (isCentral && !rebuildQuery && auditQuery == null)
             {
                 Step("작업용 로컬 준비");
                 var localDir = Path.Combine(folder, "Locals", req.Id);
@@ -107,17 +121,18 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
             }
             result.RecoveryPath = openPath;
             Step("모델 열기");
-            using var options = new OpenOptions { DetachFromCentralOption = rebuildQuery && info.IsWorkshared
+            bool detach = (rebuildQuery || auditQuery != null || openingAudit) && info.IsWorkshared;
+            using var options = new OpenOptions { DetachFromCentralOption = detach
                 ? DetachFromCentralOption.DetachAndPreserveWorksets : DetachFromCentralOption.DoNotDetach };
             if (info.IsWorkshared) options.SetOpenWorksetsConfiguration(new WorksetConfiguration(WorksetConfigurationOption.OpenAllWorksets));
             doc = app.OpenDocumentFile(ModelPathUtils.ConvertUserVisiblePathToModelPath(openPath), options);
             Step("모델 식별 및 중앙 연결 확인");
-            if (doc.IsFamilyDocument || doc.IsLinked || doc.IsReadOnly || !rebuildQuery && doc.IsDetached)
+            if (doc.IsFamilyDocument || doc.IsLinked || auditQuery == null && !openingAudit && doc.IsReadOnly || !detach && doc.IsDetached)
                 throw new InvalidOperationException("일반 프로젝트 원본만 지원합니다. 패밀리·링크·분리·읽기 전용 문서는 처리하지 않습니다.");
             if (doc.IsWorkshared != info.IsWorkshared) throw new InvalidOperationException("파일의 작업공유 상태가 달라졌습니다.");
-            if (rebuildQuery && doc.IsWorkshared && !doc.IsDetached)
+            if (detach && !doc.IsDetached)
                 throw new InvalidOperationException("작업공유 파일을 작업세트 유지 상태로 분리해 열지 못했습니다.");
-            if (!rebuildQuery && doc.IsWorkshared && !string.Equals(Canonical(ModelPathUtils.ConvertModelPathToUserVisiblePath(doc.GetWorksharingCentralModelPath())), central, StringComparison.OrdinalIgnoreCase))
+            if (!detach && doc.IsWorkshared && !string.Equals(Canonical(ModelPathUtils.ConvertModelPathToUserVisiblePath(doc.GetWorksharingCentralModelPath())), central, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("원래 중앙모델과 연결이 다릅니다.");
             // WorksharingCentralGUID는 Revit Server 전용이다. 파일 기반 중앙/로컬에 호출하면 예외가 난다.
             // 작업마다 새로 만드는 로컬의 경로 대신, 생성 식별자와 위에서 검증한 실제 중앙 경로를 결합한다.
@@ -126,7 +141,8 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
             var identity = rebuildQuery ? CentralRebuildPlanner.Identity(creationId, source) :
                 "파일-v2/" + creationId.ToString("D") + "/" + (doc.IsWorkshared ? "중앙:" + central.ToUpperInvariant() : "일반");
             var metadata = new ModelSnapshot { Path = req.Path, CanonicalPath = source, Title = Path.GetFileNameWithoutExtension(source),
-                CentralPath = central, Kind = rebuildQuery ? rebuildKind : isCentral ? "중앙" : doc.IsWorkshared ? "로컬" : "일반", Identity = identity };
+                CentralPath = central, Kind = rebuildQuery ? rebuildKind : isCentral ? "중앙" :
+                    doc.IsWorkshared ? openingAudit ? "작업공유" : "로컬" : "일반", Identity = identity };
             if (req.Operation == "링크 검사")
             {
                 Step("링크·가져오기와 삭제 영향 검사 — 원본 저장 안 함");
@@ -144,6 +160,20 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
                     metadata.Notices.Add("작업세트를 유지한 채 선택한 파일을 분리해 같은 경로에 새 중앙으로 저장합니다. 기존 로컬은 새 중앙에 동기화할 수 없습니다.");
                     if (rebuildKind == "작업공유 사본") metadata.Notices.Add("기록된 기존 중앙은 변경하지 않습니다. 선택한 사본만 새 중앙으로 교체합니다.");
                 }
+                else if (auditQuery != null)
+                {
+                    Step("이름·속성·주석·링크 검사");
+                    metadata.Query = req.Query;
+                    metadata.ValueAudit = ValueAuditReader.Read(doc, source, auditQuery, Step);
+                }
+                else if (openingAudit)
+                {
+                    Step("절단 경고·호스트 참조 읽기");
+                    metadata.Query = req.Query;
+                    metadata.OpeningHosts = req.Query?.OpeningSplit is { } split
+                        ? OpeningSplitReader.Read(doc, metadata.Title, split)
+                        : OpeningHostReader.Read(doc, metadata.Title);
+                }
                 else
                 {
                     Step("매개변수 읽기");
@@ -157,7 +187,11 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
                 result.Snapshot = metadata;
                 result.Success = true;
                 result.Message = metadata.CentralRebuild != null ? "선택한 RVT를 새 중앙으로 만들 수 있는지 검토했습니다. 원본을 저장하지 않았습니다." :
+                    metadata.ValueAudit is { } values ? $"값 검토 {values.Hits.Count:N0}건 · 확인 필요 {values.Issues.Count:N0}개 범위" :
+                    metadata.OpeningHosts is { HasSplitData: true } splitHosts ? $"문·창·커튼월 {splitHosts.Footprints.Count:N0}개 · 구조벽 {splitHosts.StructuralWalls.Count:N0}개" :
+                    metadata.OpeningHosts is { } hosts ? $"절단 경고 {hosts.Warnings.Count:N0}개 · 호스트 참조 없는 문·창 {hosts.WithoutHost.Count:N0}개 · SA 원본 후보 {hosts.OnStructuralWall.Count:N0}개" :
                     metadata.ProjectBasePointAudit is { } point ? $"프로젝트 기준점 점검: {point.Status}. 원본을 저장하지 않았습니다." :
+                    metadata.TypePropertyReview is { } review ? $"대상 유형 {review.Types.Count:N0}개를 조회했습니다." :
                     metadata.MaterialAuditItems is { } audit ? $"재료 점검 {audit.Count:N0}건을 읽었습니다. 원본을 저장하지 않았습니다." :
                     $"{metadata.Rows.Count:N0}개 매개변수 값을 읽었습니다. 원본을 저장하지 않았습니다.";
             }
@@ -214,8 +248,9 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
                 else if (req.Edits.Any(e => e.DefinitionFix != null)) writes = DefinitionFixer.Prepare(app, doc, req.Edits);
                 else if (req.Edits.Any(e => e.KacCleanup)) writes = CleanupWriter.Prepare(doc, metadata, req.Edits,
                     req.CleanupRules ?? throw new InvalidOperationException("유형 정리 룰셋이 적용 요청에 없습니다. 룰셋을 다시 불러와 검토하세요.")).Select(w => new WriteAction(w.Set, w.Verify)).ToList();
-                else writes = PrepareAll(app, doc, reader, req.Edits);
+                else writes = PrepareAll(app, doc, metadata, reader, req.Edits);
                 var stairNames = removingLinks || transferring ? [] : StairTypeNames.Capture(doc, req.Edits);
+                var finishRoomNumbers = CaptureFinishRoomNumbers(doc, req.Edits);
                 var roomNumbers = req.Edits.Where(e => e.GuardhouseRoomSources != null && e.Mode == "입력" &&
                     e.Original.Scope == "인스턴스" && e.Original.CategoryKey == RoomUsePlanner.RoomCategory &&
                     e.Original.ParameterKey == GuardhouseRoomRules.NumberKey && e.Value == "001")
@@ -242,6 +277,8 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
                             throw new InvalidOperationException("작업 중 Revit 모델 오류가 발생하여 이번 묶음을 취소합니다. 오류 창에서 결합 해제·요소 삭제 등을 선택했더라도 이 작업으로 저장하지 않습니다.\n" + diagnostics.Details + "\n원본에서 문제 요소를 검토한 뒤 다시 조회하세요.");
                         restoredStairNames = StairTypeNames.Restore(doc, stairNames);
                         if (diagnostics.HasErrors) throw new InvalidOperationException("계단 유형 이름 보존 중 Revit 오류가 발생하여 이번 묶음을 취소합니다.\n" + diagnostics.Details);
+                        restoredRoomNumbers = RestoreFinishRoomNumbers(doc, finishRoomNumbers);
+                        if (diagnostics.HasErrors) throw new InvalidOperationException("기존 실번호 보존 중 Revit 오류가 발생하여 이번 묶음을 취소합니다.\n" + diagnostics.Details);
                         foreach (var w in writes) w.Verify();
                         if (group.Assimilate() != TransactionStatus.Committed) throw new InvalidOperationException("편집 묶음을 확정하지 못했습니다.");
                     }
@@ -278,6 +315,7 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
                 if (deletingRooms)
                     result.Message += $"\n미배치 룸 {req.Edits.Count(e => e.DeleteUnplacedRoom):N0}개를 모델에서 삭제했습니다.";
                 if (restoredStairNames > 0) result.Message += $"\n매개변수 확정 중 재생성된 계단진행 유형 {restoredStairNames:N0}개의 이름을 승인한 이름으로 보존하고 재검증했습니다.";
+                if (restoredRoomNumbers > 0) result.Message += $"\n마감만 변경한 룸에서 자동 재계산된 실번호 {restoredRoomNumbers:N0}개를 원래 값으로 복원하고 재검증했습니다.";
                 if (removingLinks) result.Message = $"링크 정의·가져오기 완전 제거 및 승인한 종속 요소 삭제: 총 {result.Applied:N0}개. 외부 원본 파일은 변경하지 않았습니다.\n" + result.Message;
                 if (transferring) result.Message = $"기준 모델의 프로젝트 매개변수 정의 {result.Applied:N0}개를 카테고리 연결과 함께 추가했습니다. 값은 복사하지 않았습니다.\n" + result.Message;
                 Step(doc.IsWorkshared ? "중앙 동기화·소유권 반환 완료" : "저장 완료");
@@ -333,18 +371,19 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
 
     internal sealed record WriteAction(Action Set, Action Verify);
 
-    private static List<WriteAction> PrepareAll(RevitApplication app, Document doc, ParameterReader reader, IReadOnlyCollection<ValueEdit> edits)
+    private static List<WriteAction> PrepareAll(RevitApplication app, Document doc, ModelSnapshot model, ParameterReader reader, IReadOnlyCollection<ValueEdit> edits)
     {
         var deleteOwners = edits.Where(e => e.DeleteUnplacedRoom).Select(e => e.Original.OwnerId).ToHashSet();
         if (edits.Count(e => deleteOwners.Contains(e.Original.OwnerId)) != deleteOwners.Count)
             throw new InvalidOperationException("삭제 예정인 룸의 중복 변경을 제외하고 다시 적용하세요.");
-        var writes = new List<WriteAction>(); var issues = new List<string>(); int count = 0;
-        foreach (var edit in edits)
+        var names = new LibraryNameWriter(doc, model, edits);
+        var writes = names.Prepare().Select(w => new WriteAction(w.Set, w.Verify)).ToList(); var issues = new List<string>(); int count = 0;
+        foreach (var edit in edits.Where(e => !LibraryCodeRenames.IsNameKey(e.Original.ParameterKey)))
         {
             try
             {
                 writes.Add(edit.DeleteUnplacedRoom ? PrepareUnplacedRoomDelete(doc, edit) :
-                    edit.AddParameter != null ? SharedParameterAdder.Prepare(app, doc, reader, edit) : Prepare(doc, reader, edit));
+                    edit.AddParameter != null ? SharedParameterAdder.Prepare(app, doc, reader, edit) : Prepare(doc, reader, edit, names));
             }
             catch (InvalidOperationException ex)
             {
@@ -425,7 +464,7 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
             "\n해당 사용자에게 중앙 동기화 및 차용 요소·작업세트 반환을 요청한 뒤 다시 조회하세요. 파일을 단순히 닫는 것만으로는 반환되지 않을 수 있습니다. " +
             "소유권 표시는 로컬 캐시 기준이므로 반환 후 새 조회로 재확인하며, 같은 계정의 다른 작업 중 로컬도 확인하세요.";
     }
-    private static WriteAction Prepare(Document doc, ParameterReader reader, ValueEdit edit)
+    private static WriteAction Prepare(Document doc, ParameterReader reader, ValueEdit edit, LibraryNameWriter names)
     {
         var expected = edit.Original;
         if (edit.AddParameter != null) throw new InvalidOperationException("매개변수 추가 항목은 별도 검증 경로에서만 처리합니다.");
@@ -433,7 +472,9 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
         var p = ParameterReader.Resolve(owner, expected.ParameterKey) ?? throw new InvalidOperationException("매개변수가 없거나 중복됩니다: " + expected.Name);
         var actual = reader.Read(owner, p);
         EditPlanner.CheckFresh(expected, actual);
+        var expectedNames = names.ExpectedNames(expected, edit.ExpectedLibraryTypeName);
         if (edit.RoomUseSource != null) CheckRoomUseSource(owner, reader, edit.RoomUseSource);
+        CheckRoomFinishSources(owner, reader, edit.RoomFinishSources);
         if (edit.GuardhouseRoomSources != null)
         {
             foreach (var source in edit.GuardhouseRoomSources)
@@ -497,10 +538,12 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
             var freshParameter = ParameterReader.Resolve(freshOwner, expected.ParameterKey) ?? throw new InvalidOperationException("확정 후 대상 매개변수가 없어졌습니다: " + expected.Name + " / 요소 ID: " + expected.ElementId);
             var verified = reader.Read(freshOwner, freshParameter);
             if (edit.RoomUseSource != null) CheckRoomUseSource(freshOwner, reader, edit.RoomUseSource);
+            CheckRoomFinishSources(freshOwner, reader, edit.RoomFinishSources);
             EditPlanner.CheckGroupFresh(expected, verified);
             if (expected.TypeOwnerId != verified.TypeOwnerId || (edit.GuardhouseRoomSources != null && expected.TypeOwnerId.Length == 0
                 ? expected.Scope != verified.Scope || expected.CategoryKey != verified.CategoryKey
-                : expected.TypeKey != verified.TypeKey))
+                : expected.Scope != verified.Scope || expected.CategoryKey != verified.CategoryKey ||
+                    expectedNames.Family != verified.Family || expectedNames.Type != verified.TypeName))
                 throw new InvalidOperationException($"Revit 확정 후 요소의 유형 정보가 달라 이번 묶음을 취소합니다.\n요소 ID: {expected.ElementId} / 항목: {expected.Name}\n적용 전: {expected.Family} / {expected.TypeName} / 유형 식별자 {expected.TypeOwnerId}\n적용 후: {verified.Family} / {verified.TypeName} / 유형 식별자 {verified.TypeOwnerId}\n같은 작업을 반복하지 말고 원본 요소 확인 후 다시 조회하세요.");
             if (expected.OwnerId != verified.OwnerId || expected.ParameterKey != verified.ParameterKey || expected.DataType != verified.DataType || expected.Storage != verified.Storage)
                 throw new InvalidOperationException("확정 후 대상 매개변수의 식별 정보가 달라 이번 묶음을 취소합니다: " + expected.Name + " / 요소 ID: " + expected.ElementId);
@@ -523,7 +566,86 @@ public sealed class ModelEngine(string folder, Action<Response> progress)
             throw new InvalidOperationException($"{source.ElementId} · 판정 기준 실명이 바뀌었습니다. 다시 조회하고 룰셋을 검토하세요.");
     }
 
+    private sealed record FinishRoomNumber(string OwnerId, string ElementId, ElementId ParameterId, string Value);
+
+    private static List<FinishRoomNumber> CaptureFinishRoomNumbers(Document doc, IReadOnlyList<ValueEdit> edits)
+    {
+        var numbers = new List<FinishRoomNumber>();
+        foreach (var room in edits.Where(e => e.Original.CategoryKey == RoomUsePlanner.RoomCategory)
+                     .GroupBy(e => e.Original.OwnerId))
+        {
+            if (room.Any(e => e.RoomFinishSources == null)) continue;
+            var owner = doc.GetElement(room.Key);
+            if (owner?.Category?.Id.Value != (long)BuiltInCategory.OST_Rooms) continue;
+            foreach (var parameter in owner.GetParameters("실번호"))
+                if (parameter.StorageType == StorageType.String)
+                    numbers.Add(new(owner.UniqueId, owner.Id.Value.ToString(Invariant), parameter.Id, parameter.AsString() ?? ""));
+        }
+        return numbers;
+    }
+
+    private static int RestoreFinishRoomNumbers(Document doc, IReadOnlyList<FinishRoomNumber> before)
+    {
+        var changed = before.Where(n => (Find(n).AsString() ?? "") != n.Value).ToList();
+        if (changed.Count == 0) return 0;
+
+        // 별도 작업용 Revit에 설치된 Sunny Tools의 공개 설정을 복원 트랜잭션 동안에만 바꾼다.
+        // 실행 중 메모리의 설정이며 사용자 설정 파일과 Revit 업데이터 등록을 바꾸지 않는다.
+        var settingsType = AppDomain.CurrentDomain.GetAssemblies().Where(a => a.GetName().Name == "WallSplitter")
+            .Select(a => a.GetType("WallSplitter.ParamCombineSettings")).FirstOrDefault(t => t != null);
+        var settings = settingsType?.GetProperty("Current")?.GetValue(null);
+        var autoUpdate = settingsType?.GetProperty("AutoUpdate");
+        var resetAutoUpdate = settings != null && autoUpdate?.CanWrite == true && autoUpdate.GetValue(settings) is true;
+        try
+        {
+            if (resetAutoUpdate) autoUpdate!.SetValue(settings, false);
+            using var tx = new Transaction(doc, "마감만 변경한 룸의 실번호 보존");
+            if (tx.Start() != TransactionStatus.Started)
+                throw new InvalidOperationException("기존 실번호 복원을 시작할 수 없습니다.");
+            tx.SetFailureHandlingOptions(tx.GetFailureHandlingOptions().SetForcedModalHandling(true));
+            foreach (var number in changed)
+            {
+                var parameter = Find(number);
+                if (parameter.IsReadOnly || !parameter.Set(number.Value))
+                    throw new InvalidOperationException($"{number.ElementId} / 실번호: 기존 값을 복원할 수 없습니다.");
+            }
+            if (tx.Commit() != TransactionStatus.Committed)
+                throw new InvalidOperationException("Revit에서 기존 실번호 복원을 확정하지 못했습니다.");
+        }
+        finally
+        {
+            if (resetAutoUpdate) autoUpdate!.SetValue(settings, true);
+        }
+        foreach (var number in before)
+            if ((Find(number).AsString() ?? "") != number.Value)
+                throw new InvalidOperationException($"{number.ElementId} / 실번호: 복원 후 기존 값과 달라 이번 마감 변경을 취소했습니다.");
+        return changed.Count;
+
+        Parameter Find(FinishRoomNumber number)
+        {
+            var owner = doc.GetElement(number.OwnerId);
+            var parameter = owner?.GetParameters("실번호").SingleOrDefault(p => p.Id == number.ParameterId);
+            return parameter?.StorageType == StorageType.String ? parameter :
+                throw new InvalidOperationException($"{number.ElementId} / 실번호: 원래 매개변수를 찾을 수 없습니다.");
+        }
+    }
+
     private static void Require(bool ok) { if (!ok) throw new InvalidOperationException("Revit이 매개변수 값 변경을 거부했습니다."); }
+
+    private static void CheckRoomFinishSources(Element owner, ParameterReader reader, ParameterRow[]? sources)
+    {
+        if (sources == null) return;
+        foreach (var source in sources)
+        {
+            var parameter = ParameterReader.Resolve(owner, source.ParameterKey);
+            var current = parameter == null ? null : reader.Read(owner, parameter);
+            if (current == null || current.OwnerId != source.OwnerId || current.CategoryKey != RoomUsePlanner.RoomCategory ||
+                current.Name != source.Name || current.ParameterKey != source.ParameterKey || current.RoomUnplaced ||
+                current.Storage != source.Storage || current.DataType != source.DataType || current.HasValue != source.HasValue ||
+                current.Raw != source.Raw || current.Display != source.Display)
+                throw new InvalidOperationException($"{source.ElementId} / {source.Name}: 마감값을 결정한 근거가 바뀌었습니다. 조회 당시 '{source.ValueLabel}' → 현재 '{current?.ValueLabel ?? "(조회 불가)"}'. 다시 조회하세요.");
+        }
+    }
     private sealed class NoWait : ICentralLockedCallback { public bool ShouldWaitForLockAvailability() => false; }
 
     internal static string Canonical(string path)

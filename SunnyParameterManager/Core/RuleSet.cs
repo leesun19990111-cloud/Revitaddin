@@ -7,6 +7,7 @@ namespace SunnyParameterManager.Core;
 public sealed class RuleSet
 {
     public int Version { get; set; }
+    public RuleKind GetKind() => (RuleKind)Version;
     public string Name { get; set; } = "";
     public bool SampleOnly { get; set; }
     public List<ParameterRule> Rules { get; set; } = [];
@@ -14,8 +15,9 @@ public sealed class RuleSet
     public SpaceRuleProfile? Space { get; set; }
     public SpecRuleProfile? Spec { get; set; }
     public bool Cleanup { get; set; }
-    // 버전4 정리에서 현재 작업세트를 유지할 정확한 이름. 비어 있으면 기존 정책 그대로다.
     public List<string> PreserveWorksets { get; set; } = [];
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CleanupWorksetTargets? CleanupWorksets { get; set; }
     public bool MaterialAudit { get; set; }
     public bool TypeCodeFix { get; set; }
     public bool ProjectBasePointAudit { get; set; }
@@ -26,7 +28,16 @@ public sealed class RuleSet
     public RoomUseProfile? RoomUse { get; set; }
     // Room 전체를 읽기 전용 20열 Excel로 내보낸다.
     public bool RoomReview { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? RoomReviewFields { get; set; }
+    public TypePropertyReviewProfile? TypePropertyReview { get; set; }
+    public ValueAuditProfile? ValueAudit { get; set; }
+    public LibraryCodeRenameProfile? LibraryCodeRename { get; set; }
     public bool GuardhouseRooms { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool OpeningHostAudit { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OpeningSplitSettings? OpeningSplit { get; set; }
 }
 
 public sealed class ParameterRule
@@ -54,6 +65,8 @@ public sealed class RuleValue
     public string? ParameterKey { get; set; }
     // 빈 문자열은 명시적 지우기지만 누락/null은 오류다.
     public string? Value { get; set; }
+    // 생략하면 모든 현재값에 적용한다. 빈 문자열은 미지정·공백 텍스트를 포함한다.
+    public List<string>? OnlyWhenCurrentIn { get; set; }
 }
 
 public sealed class RulePlan
@@ -63,6 +76,18 @@ public sealed class RulePlan
     public List<TypeCodeFinding> TypeCodeFindings { get; } = [];
     public List<GuardhouseRoomFinding> GuardhouseRoomFindings { get; } = [];
     public List<RoomEstimate> RoomEstimates { get; } = [];
+    public Dictionary<KacRuleProfile, List<KacBlankItem>> KacBlankReports { get; } = [];
+    internal void RecordKacBlanks(KacRuleProfile profile, ParameterRow owner, List<ParameterRow> candidates,
+        string field, string? expected, string reason, bool planned = false)
+    {
+        if (!KacBlankReports.TryGetValue(profile, out var items)) return;
+        if (candidates.Count == 0)
+            items.Add(KacBlankItem.From(owner, field, expected, "매개변수 없음", reason, "", false));
+        else
+            foreach (var row in candidates.Where(KacBlankItem.IsBlank))
+                items.Add(KacBlankItem.From(row, field, expected, candidates.Count > 1 ? $"동명 {candidates.Count}개 중 공란" : "공란",
+                    reason, row.Key, planned));
+    }
     public int MatchedOwners { get; set; }
 }
 
@@ -98,87 +123,87 @@ public static class RulePlanner
 
     public static void Validate(RuleSet? file)
     {
-        if (file?.Version == 13 || file?.GuardhouseRooms == true)
+        if (file == null) throw new InvalidOperationException("룰셋 버전과 이름을 확인하세요.");
+        switch (file.GetKind())
         {
-            GuardhouseRoomRules.Validate(file);
-            return;
+            case RuleKind.ParameterValues:
+                ValidateLayout(file, RuleKind.ParameterValues);
+                ValidateParameterRules(file);
+                break;
+            case RuleKind.KacProperties:
+                KacRulePlanner.Validate(file);
+                break;
+            case RuleKind.ProjectInformation:
+                SpaceRulePlanner.Validate(file);
+                break;
+            case RuleKind.PropertyDefinitions:
+                SpecRulePlanner.Validate(file);
+                break;
+            case RuleKind.RoomUse:
+                RoomUsePlanner.Validate(file);
+                break;
+            case RuleKind.TypePropertyReview:
+                TypePropertyReview.Validate(file);
+                break;
+            case RuleKind.LibraryCodeRename:
+                ValidateLayout(file, RuleKind.LibraryCodeRename);
+                file.LibraryCodeRename!.Validate();
+                break;
+            case RuleKind.ValueAudit:
+                ValidateLayout(file, RuleKind.ValueAudit);
+                file.ValueAudit!.Validate();
+                break;
+            default:
+                ValidateLayout(file, file.GetKind());
+                break;
         }
-        if (file?.Version == 12 || file?.RoomReview == true)
-        {
-            RoomReviewRules.Validate(file);
-            return;
-        }
-        if (file?.Version == 11 || file?.RoomUse != null)
-        {
-            RoomUsePlanner.Validate(file!);
-            return;
-        }
-        if (file?.Version == 10 || file?.ProjectParameterTransfer == true)
-        {
-            if (file.Version != 10 || !file.ProjectParameterTransfer || string.IsNullOrWhiteSpace(file.Name) || file.Rules?.Count != 0 ||
-                file.Kac != null || file.Space != null || file.Spec != null || file.Cleanup || file.MaterialAudit || file.TypeCodeFix ||
-                file.ProjectBasePointAudit || file.RebuildCentral || file.SampleOnly || file.PreserveWorksets?.Count != 0)
-                throw new InvalidOperationException("프로젝트 매개변수 전송 룰셋은 버전10과 ProjectParameterTransfer만 사용합니다.");
-            return;
-        }
-        if (file?.Version == 9 || file?.RebuildCentral == true)
-        {
-            if (file.Version != 9 || !file.RebuildCentral || string.IsNullOrWhiteSpace(file.Name) || file.Rules?.Count != 0 ||
-                file.Kac != null || file.Space != null || file.Spec != null || file.Cleanup || file.MaterialAudit || file.TypeCodeFix ||
-                file.ProjectBasePointAudit || file.SampleOnly || file.PreserveWorksets?.Count != 0)
-                throw new InvalidOperationException("중앙모델 분리 재생성 룰셋은 버전9와 RebuildCentral만 사용합니다.");
-            return;
-        }
-        if (file?.Version == 8 || file?.ProjectBasePointAudit == true)
-        {
-            if (file.Version != 8 || !file.ProjectBasePointAudit || string.IsNullOrWhiteSpace(file.Name) || file.Rules?.Count != 0 ||
-                file.Kac != null || file.Space != null || file.Spec != null || file.Cleanup || file.MaterialAudit || file.TypeCodeFix ||
-                file.SampleOnly || file.PreserveWorksets?.Count != 0)
-                throw new InvalidOperationException("프로젝트 기준점 점검 룰셋은 버전8과 ProjectBasePointAudit만 사용합니다.");
-            return;
-        }
-        if (file?.Version == 7 || file?.TypeCodeFix == true)
-        {
-            if (file.Version != 7 || !file.TypeCodeFix || string.IsNullOrWhiteSpace(file.Name) || file.Rules?.Count != 0 ||
-                file.Kac != null || file.Space != null || file.Spec != null || file.Cleanup || file.MaterialAudit ||
-                file.SampleOnly || file.PreserveWorksets?.Count != 0)
-                throw new InvalidOperationException("세 자리 유형 코드 보정 룰셋은 버전7과 TypeCodeFix만 사용합니다.");
-            return;
-        }
-        if (file?.PreserveWorksets == null || file.PreserveWorksets.Count > 1 ||
-            file.PreserveWorksets.Any(n => n != "00_외장") ||
-            file.PreserveWorksets.Count > 0 && file.Version != 4)
-            throw new InvalidOperationException("작업세트 유지 예외는 버전4에서 00_외장 하나만 지정할 수 있습니다.");
-        if (file?.Version == 6 || file?.MaterialAudit == true)
-        {
-            if (file.Version != 6 || !file.MaterialAudit || string.IsNullOrWhiteSpace(file.Name) || file.Rules?.Count != 0 ||
-                file.Kac != null || file.Space != null || file.Spec != null || file.Cleanup || file.SampleOnly)
-                throw new InvalidOperationException("재료 점검 룰셋은 버전6과 MaterialAudit만 사용합니다.");
-            return;
-        }
-        if (file?.Version == 5 || file?.Spec != null)
-        {
-            SpecRulePlanner.Validate(file!);
-            return;
-        }
-        if (file?.Cleanup == true || file?.Version == 4)
-        {
-            if (file.Version != 4 || !file.Cleanup || string.IsNullOrWhiteSpace(file.Name) || file.Kac != null || file.Space != null || file.Rules == null || file.Rules.Count != 0)
-                throw new InvalidOperationException("유형 정리 룰셋은 버전4와 Cleanup만 사용하며 기존 룰셋과 혼합할 수 없습니다.");
-            return;
-        }
-        if (file?.Version == 3)
-        {
-            SpaceRulePlanner.Validate(file);
-            return;
-        }
-        if (file?.Version == 2)
-        {
-            KacRulePlanner.Validate(file);
-            return;
-        }
-        if (file == null || file.Version != 1 || file.Kac != null || file.Space != null || string.IsNullOrWhiteSpace(file.Name) || file.Rules == null || file.Rules.Count is < 1 or > 500)
-            throw new InvalidOperationException("룰셋 버전(1), 이름, 1~500개 규칙이 필요합니다.");
+    }
+
+    internal static void ValidateLayout(RuleSet? file, RuleKind expected)
+    {
+        if (file == null || !Enum.IsDefined(expected) || file.GetKind() != expected || string.IsNullOrWhiteSpace(file.Name) ||
+            (expected == RuleKind.ParameterValues ? file.Rules?.Count is not (>= 1 and <= 500) : file.Rules?.Count != 0))
+            throw new InvalidOperationException("룰셋 버전과 이름을 확인하세요. 일반 입력은 1~500개 규칙이 필요하며 전용 룰셋은 일반 규칙과 함께 사용할 수 없습니다.");
+        if (file.OpeningSplit != null && expected != RuleKind.OpeningHostAudit)
+            throw new InvalidOperationException("분리 모델 설정은 호스트 절단 점검에서만 사용할 수 있습니다.");
+        file.OpeningSplit?.Validate();
+
+        (RuleKind Kind, bool Active)[] profiles =
+        [
+            (RuleKind.KacProperties, file.Kac != null), (RuleKind.ProjectInformation, file.Space != null),
+            (RuleKind.ModelCleanup, file.Cleanup), (RuleKind.PropertyDefinitions, file.Spec != null),
+            (RuleKind.MaterialAudit, file.MaterialAudit), (RuleKind.TypeCodeFix, file.TypeCodeFix),
+            (RuleKind.BasePointAudit, file.ProjectBasePointAudit), (RuleKind.CentralRebuild, file.RebuildCentral),
+            (RuleKind.ProjectParameterTransfer, file.ProjectParameterTransfer), (RuleKind.RoomUse, file.RoomUse != null),
+            (RuleKind.RoomReview, file.RoomReview), (RuleKind.GuardhouseRooms, file.GuardhouseRooms),
+            (RuleKind.TypePropertyReview, file.TypePropertyReview != null), (RuleKind.ValueAudit, file.ValueAudit != null),
+            (RuleKind.LibraryCodeRename, file.LibraryCodeRename != null), (RuleKind.OpeningHostAudit, file.OpeningHostAudit)
+        ];
+        if (profiles.Any(profile => profile.Active != (profile.Kind == expected)))
+            throw new InvalidOperationException($"버전 {file.Version}의 전용 설정을 확인하세요. 한 파일에는 한 종류의 작업만 지정할 수 있습니다.");
+
+        if (!ValidNames(file.PreserveWorksets) || expected != RuleKind.ModelCleanup &&
+            (file.PreserveWorksets.Count > 0 || file.CleanupWorksets != null))
+            throw new InvalidOperationException("버전4에서만 유지할 작업세트의 중복 없는 정확한 이름을 지정할 수 있습니다.");
+        if (file.CleanupWorksets is { } targets && !targets.HasValidNames())
+            throw new InvalidOperationException("건축·구조·매스의 작업세트 이름을 정확히 입력하세요.");
+        if (file.RoomReviewFields is { } fields && (expected != RuleKind.RoomReview ||
+            !ValidNames(fields) || fields.Any(field => !RoomReviewRules.Columns.Contains(field))))
+            throw new InvalidOperationException("룸 검토 항목은 버전12의 검토표에 있는 항목 중에서 중복 없이 선택하세요.");
+
+        if (file.SampleOnly && expected is not (RuleKind.ParameterValues or RuleKind.KacProperties or RuleKind.ProjectInformation
+            or RuleKind.ModelCleanup or RuleKind.PropertyDefinitions or RuleKind.LibraryCodeRename))
+            throw new InvalidOperationException("이 전용 룰셋은 연습용으로 설정할 수 없습니다.");
+    }
+
+    internal static bool ValidName(string? text) => !string.IsNullOrWhiteSpace(text) &&
+        text.Length <= 255 && text == text.Trim() && !text.Any(char.IsControl);
+
+    internal static bool ValidNames(IReadOnlyCollection<string>? names, StringComparer? comparer = null) =>
+        names is { Count: <= 200 } && names.All(ValidName) && names.Distinct(comparer ?? StringComparer.Ordinal).Count() == names.Count;
+
+    private static void ValidateParameterRules(RuleSet file)
+    {
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var rule in file.Rules)
         {
@@ -195,6 +220,10 @@ public static class RulePlanner
             {
                 if (value == null || string.IsNullOrWhiteSpace(value.Name) || string.IsNullOrWhiteSpace(value.DataType) || value.Storage is not ("String" or "Integer" or "Double" or "ElementId") || value.Value == null)
                     throw new InvalidOperationException(rule.Name + ": 매개변수 이름·자료형·저장형식·입력값을 모두 지정하세요.");
+                if (value.OnlyWhenCurrentIn is { } allowed &&
+                    (allowed.Count is < 1 or > 500 || allowed.Any(text => text == null || text != text.Trim()) ||
+                     allowed.Distinct(StringComparer.Ordinal).Count() != allowed.Count))
+                    throw new InvalidOperationException(rule.Name + ": 현재값 조건에는 중복되지 않는 문자열 목록을 지정하세요. 공란은 빈 문자열로 지정합니다.");
                 if (value.ParameterKey != null &&
                     !(value.ParameterKey.StartsWith("guid:", StringComparison.Ordinal) && Guid.TryParse(value.ParameterKey[5..], out _) ||
                       value.ParameterKey.StartsWith("builtin:", StringComparison.Ordinal) && long.TryParse(value.ParameterKey[8..], out var id) && id < 0))
@@ -207,35 +236,58 @@ public static class RulePlanner
     {
         Validate(file);
         if (file.SampleOnly && !sample) throw new InvalidOperationException("연습용 룰셋은 실제 모델에 사용할 수 없습니다.");
-        if (file.Version == 5) throw new InvalidOperationException("속성규격 룰셋은 모델별 매개변수 정의로 평가합니다.");
+        var kind = file.GetKind();
+        if (kind == RuleKind.PropertyDefinitions) throw new InvalidOperationException("속성규격 룰셋은 모델별 매개변수 정의로 평가합니다.");
         if (pending.Any(e => e.DefinitionFix != null)) throw new InvalidOperationException("매개변수 정의 정리와 다른 룰셋은 별도로 적용하세요. 기존 변경은 보존했습니다.");
-        if (file.Version is not (4 or 7) && pending.Any(e => e.KacCleanup)) throw new InvalidOperationException("유형 정리와 다른 룰셋은 별도로 적용하세요. 기존 변경은 보존했습니다.");
-        if (file.Version == 4) return CleanupPlanner.Plan(available, pending, file.PreserveWorksets);
-        if (file.Version == 7) return TypeCodePlanner.Plan(available, pending);
-        if (file.Version == 2) return KacRulePlanner.Plan(file, available, pending, sample);
-        if (file.Version == 3) return SpaceRulePlanner.Plan(file, available, pending);
-        if (file.Version == 11) return RoomUsePlanner.Plan(file, available, pending);
-        if (file.Version == 13) return GuardhouseRoomRules.Plan(file, available, pending);
-        if (file.Version == 12) throw new InvalidOperationException("룸 검토 룰셋은 읽기 전용입니다. '룰셋 변경 검토'에서 엑셀만 만듭니다.");
-        var owners = available.GroupBy(r => (r.ModelPath, r.OwnerId, r.Scope)).Select(g => g.ToList()).ToList();
+        if (kind is not (RuleKind.ModelCleanup or RuleKind.TypeCodeFix) && pending.Any(e => e.KacCleanup))
+            throw new InvalidOperationException("유형 정리와 다른 룰셋은 별도로 적용하세요. 기존 변경은 보존했습니다.");
+        return kind switch
+        {
+            RuleKind.ModelCleanup => CleanupPlanner.Plan(available, pending, file.PreserveWorksets, file.CleanupWorksets),
+            RuleKind.TypeCodeFix => TypeCodePlanner.Plan(available, pending),
+            RuleKind.LibraryCodeRename => LibraryCodeRenames.Plan(file.LibraryCodeRename!, available, pending),
+            RuleKind.KacProperties => KacRulePlanner.Plan(file, available, pending, sample),
+            RuleKind.ProjectInformation => SpaceRulePlanner.Plan(file, available, pending),
+            RuleKind.RoomUse => RoomUsePlanner.Plan(file, available, pending),
+            RuleKind.GuardhouseRooms => GuardhouseRoomRules.Plan(file, available, pending),
+            RuleKind.TypePropertyReview => throw new InvalidOperationException("유형속성검토는 읽기 전용입니다. 룰셋 변경 검토에서 엑셀을 만듭니다."),
+            RuleKind.ValueAudit => throw new InvalidOperationException("값 검토는 읽기 전용입니다. ‘값 검토 · 엑셀 저장’에서 실행하세요."),
+            RuleKind.OpeningHostAudit => throw new InvalidOperationException("호스트 절단 점검은 엑셀로만 결과를 저장합니다."),
+            RuleKind.RoomReview => throw new InvalidOperationException("룸 검토 룰셋은 읽기 전용입니다. '룰셋 변경 검토'에서 엑셀만 만듭니다."),
+            _ => PlanParameterValues(file, available, pending)
+        };
+    }
+
+    private static RulePlan PlanParameterValues(RuleSet file, IEnumerable<ParameterRow> available, IEnumerable<ValueEdit> pending)
+    {
+        var owners = available.GroupBy(r => (r.ModelPath, r.OwnerId, r.Scope)).Select(rows => (First: rows.First(), Rows: rows)).ToList();
+        var ownersByScope = owners.ToLookup(owner => owner.First.Scope, StringComparer.Ordinal);
+        var ownersByType = file.Rules.Any(rule => rule.Match is { Type: not null, TypeMatch: "일치" })
+            ? owners.ToLookup(owner => (owner.First.Scope, owner.First.TypeName))
+            : null;
         var assignments = new Dictionary<string, (ParameterRow Row, string Value, string Rule)>();
         var matched = new HashSet<(string, string, string)>();
         var errors = new HashSet<string>();
         var plan = new RulePlan();
         foreach (var rule in file.Rules)
         {
-            var targets = owners.Where(g => Matches(rule.Match, g[0])).ToList();
-            if (targets.Count == 0) { plan.Notes.Add(rule.Name + ": 조건에 맞는 대상 없음"); continue; }
-            foreach (var owner in targets)
+            var candidatesByMatch = rule.Match is { Type: { } type, TypeMatch: "일치" }
+                ? ownersByType![(rule.Match.Scope, type)] : ownersByScope[rule.Match.Scope];
+            var found = false;
+            foreach (var owner in candidatesByMatch.Where(owner => Matches(rule.Match, owner.First)))
             {
-                var first = owner[0]; matched.Add((first.ModelPath, first.OwnerId, first.Scope));
+                found = true;
+                var first = owner.First;
+                matched.Add((first.ModelPath, first.OwnerId, first.Scope));
                 foreach (var value in rule.Set)
                 {
-                    var candidates = owner.Where(r => r.Name == value.Name && r.DataType == value.DataType && r.Storage == value.Storage &&
+                    var candidates = owner.Rows.Where(r => r.Name == value.Name && r.DataType == value.DataType && r.Storage == value.Storage &&
                         (value.ParameterKey == null || string.Equals(value.ParameterKey, r.ParameterKey, StringComparison.OrdinalIgnoreCase))).ToList();
                     var label = $"{rule.Name} / {first.ModelTitle} / {first.TypeName} / {value.Name}";
                     if (candidates.Count != 1) { errors.Add(label + $": 매개변수 {candidates.Count}개 — 유일하게 연결되지 않습니다."); continue; }
                     var row = candidates[0];
+                    var current = row.HasValue ? row.Display.Trim() : "";
+                    if (value.OnlyWhenCurrentIn is { } allowed && !allowed.Contains(current, StringComparer.Ordinal)) continue;
                     var error = EditPlanner.Validate(row, value.Value!);
                     if (error.Length > 0) { errors.Add(label + ": " + error); continue; }
                     if (assignments.TryGetValue(row.Key, out var previous) && previous.Value != value.Value)
@@ -243,6 +295,7 @@ public static class RulePlanner
                     else assignments[row.Key] = (row, value.Value!, rule.Name);
                 }
             }
+            if (!found) plan.Notes.Add(rule.Name + ": 조건에 맞는 대상 없음");
         }
         foreach (var edit in pending)
             if (assignments.TryGetValue(edit.Original.Key, out var assigned) && (edit.Mode != "입력" || edit.Value != assigned.Value))

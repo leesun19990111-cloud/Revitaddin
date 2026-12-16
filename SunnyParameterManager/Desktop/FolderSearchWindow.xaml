@@ -11,9 +11,66 @@
   <StackPanel Grid.Row="1" x:Name="SearchControls">
    <WrapPanel Margin="0,0,0,8"><Button Content="폴더 추가 (여러 개 선택)" Click="AddFolders"/><Button Content="선택 폴더 제거" Click="RemoveFolders"/></WrapPanel>
    <ListBox x:Name="RootsList" Height="82" SelectionMode="Extended" Margin="0,0,0,10" ScrollViewer.HorizontalScrollBarVisibility="Auto"/>
-   <DockPanel Margin="0,0,0,8"><TextBlock Text="파일명에 포함할 문자열" VerticalAlignment="Center" Margin="0,0,10,0"/><TextBox x:Name="ContainsBox" TextChanged="CriteriaChanged" ToolTip="예: -SP, MWX, 여객터미널. 입력한 문자열 전체를 포함하는 파일명만 찾습니다. 영문 대소문자는 구분하지 않습니다."/></DockPanel>
-   <TextBlock Text="예: -SP → 공간파일 / MWX → MWX가 포함된 파일. 폴더명이 아닌 파일명에서 검색합니다." TextWrapping="Wrap" Foreground="#687785" Margin="0,0,0,8"/>
-   <WrapPanel Margin="0,0,0,10"><CheckBox x:Name="RecursiveBox" Content="하위 폴더 포함" IsChecked="True" Click="CriteriaChanged" Margin="0,0,20,0"/><CheckBox x:Name="ExcludeBackupsBox" IsChecked="True" Click="CriteriaChanged"><TextBlock Text="백업 제외 (.0001.rvt · _backup 폴더)"/></CheckBox></WrapPanel>
+   <TextBlock Text="여러 검색어는 ‘+ 검색어’로 추가하세요. 끝 검색에서 .rvt는 생략할 수 있습니다." TextWrapping="Wrap" Foreground="#526474" Margin="0,0,0,5"/>
+   <Grid Margin="0,0,0,8">
+    <Grid.Resources>
+     <Style x:Key="SearchTermBoxStyle" TargetType="TextBox">
+      <Setter Property="MinHeight" Value="26"/>
+      <Setter Property="MaxHeight" Value="44"/>
+      <Setter Property="Padding" Value="6,2"/>
+      <Setter Property="BorderBrush" Value="#C9CED3"/>
+      <Setter Property="AcceptsReturn" Value="True"/>
+      <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+      <EventSetter Event="TextChanged" Handler="CriteriaChanged"/>
+      <EventSetter Event="PreviewKeyDown" Handler="SearchTermKeyDown"/>
+     </Style>
+     <Style x:Key="SearchTermButtonStyle" TargetType="Button">
+      <Setter Property="Padding" Value="6,1"/>
+      <Setter Property="MinHeight" Value="22"/>
+      <Setter Property="Margin" Value="0"/>
+     </Style>
+    </Grid.Resources>
+    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+    <StackPanel Margin="0,0,8,0">
+     <DockPanel Margin="0,0,0,3">
+      <Button DockPanel.Dock="Right" Content="+ 검색어" Style="{StaticResource SearchTermButtonStyle}" Tag="{Binding ElementName=ContainsTerms}" Click="AddSearchTerm" AutomationProperties.Name="포함 검색어 추가"/>
+      <TextBlock Text="포함" VerticalAlignment="Center"/>
+     </DockPanel>
+     <ScrollViewer MaxHeight="61" VerticalScrollBarVisibility="Auto">
+      <StackPanel x:Name="ContainsTerms" Tag="포함 검색어">
+       <DockPanel><TextBox x:Name="ContainsBox" Style="{StaticResource SearchTermBoxStyle}" AutomationProperties.Name="파일명에 포함할 검색어"/></DockPanel>
+      </StackPanel>
+     </ScrollViewer>
+    </StackPanel>
+    <StackPanel Grid.Column="1" Margin="0,0,8,0">
+     <DockPanel Margin="0,0,0,3">
+      <Button DockPanel.Dock="Right" Content="+ 검색어" Style="{StaticResource SearchTermButtonStyle}" Tag="{Binding ElementName=StartsWithTerms}" Click="AddSearchTerm" AutomationProperties.Name="시작 검색어 추가"/>
+      <TextBlock Text="시작" VerticalAlignment="Center"/>
+     </DockPanel>
+     <ScrollViewer MaxHeight="61" VerticalScrollBarVisibility="Auto">
+      <StackPanel x:Name="StartsWithTerms" Tag="시작 검색어">
+       <DockPanel><TextBox x:Name="StartsWithBox" Style="{StaticResource SearchTermBoxStyle}" AutomationProperties.Name="파일명의 시작 검색어"/></DockPanel>
+      </StackPanel>
+     </ScrollViewer>
+    </StackPanel>
+    <StackPanel Grid.Column="2">
+     <DockPanel Margin="0,0,0,3">
+      <Button x:Name="AddEndsWithButton" DockPanel.Dock="Right" Content="+ 검색어" Style="{StaticResource SearchTermButtonStyle}" Tag="{Binding ElementName=EndsWithTerms}" Click="AddSearchTerm" AutomationProperties.Name="끝 검색어 추가"/>
+      <TextBlock Text="끝" VerticalAlignment="Center"/>
+     </DockPanel>
+     <ScrollViewer MaxHeight="61" VerticalScrollBarVisibility="Auto">
+      <StackPanel x:Name="EndsWithTerms" Tag="끝 검색어">
+       <DockPanel><TextBox x:Name="EndsWithBox" Style="{StaticResource SearchTermBoxStyle}" AutomationProperties.Name="파일명의 끝 검색어"/></DockPanel>
+      </StackPanel>
+     </ScrollViewer>
+    </StackPanel>
+   </Grid>
+   <WrapPanel Margin="0,0,0,10">
+    <CheckBox x:Name="RecursiveBox" Content="하위 폴더 포함" IsChecked="True" Click="CriteriaChanged" Margin="0,0,20,0"/>
+    <CheckBox x:Name="ExcludeBackupsBox" IsChecked="True" Click="CriteriaChanged" Margin="0,0,20,0"><TextBlock Text="백업 제외 (.0001.rvt · _backup 폴더)"/></CheckBox>
+    <CheckBox x:Name="RequireAllKindsBox" Content="입력한 검색 종류 모두 일치" Click="CriteriaChanged"
+      ToolTip="선택하면 값이 있는 각 칸에서 하나씩 일치해야 합니다. 선택하지 않으면 어느 칸이든 한 검색어와 일치하면 표시합니다."/>
+   </WrapPanel>
   </StackPanel>
   <DockPanel Grid.Row="2" Margin="0,0,0,10">
    <StackPanel Orientation="Horizontal" DockPanel.Dock="Left"><Button x:Name="SearchButton" Content="파일 찾기" Click="Search"/><Button x:Name="StopSearchButton" Content="검색 중지" Click="StopSearch" IsEnabled="False"/><Button x:Name="SelectAllButton" Content="전체 체크" Click="SelectAll"/><Button x:Name="ClearAllButton" Content="체크 해제" Click="ClearAll"/></StackPanel>
@@ -27,6 +84,6 @@
    </DataGrid.Columns>
   </DataGrid>
   <TextBox Grid.Row="4" x:Name="SearchStatus" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="90" VerticalScrollBarVisibility="Auto" Margin="0,10,0,10" Text="폴더를 추가하고 파일명 검색어를 입력하세요."/>
-  <Grid Grid.Row="5"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock Text="추가 후 파일 조회만 진행합니다. 값 변경·중앙 동기화는 별도 확인 후 실행합니다." TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0"/><StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right"><Button Content="취소" Click="Cancel"/><Button x:Name="ConfirmButton" Content="체크한 파일 추가" Click="Confirm" IsEnabled="False"/></StackPanel></Grid>
+  <Grid Grid.Row="5"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock Text="파일을 추가한 뒤 메인 화면의 ‘조회’를 누르세요." TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0"/><StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right"><Button Content="취소" Click="Cancel"/><Button x:Name="ConfirmButton" Content="체크한 파일 추가" Click="Confirm" IsEnabled="False"/></StackPanel></Grid>
  </Grid>
 </Window>
